@@ -22,6 +22,7 @@ Needs **ViceHook 0.10.1 or newer** in your layer's mods folder
 - **Easiest:** download `fair-profile-0.4.0.zip` from this repo's Releases, then run ViceHook's installer with it (from
   ViceHook 0.14's release zip, in a command prompt in its folder): `install.bat -Mod path\to\fair-profile-0.4.0.zip`. It puts
   the plugin into every launcher's mods folder it finds. `install.bat -RemoveMod fair-profile` takes it out again.
+  It doesn't find larp-more-better's folder on its own: add `-ModsFolder <its mods folder>`.
 - **By hand:** open the zip and copy `asi\FairProfile.asi` into your layer's mods folder, next to `ViceHook.dll`.
 
 Then start the game (or press Insert to reload plugins). "Fair Profile 0.4: non-lethal hits and bikers don't count
