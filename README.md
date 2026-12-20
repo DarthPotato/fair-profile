@@ -9,7 +9,7 @@ fairer:
   mobility scooter or motorcycle, even if it kills them.
 - Everything else is unchanged, and rewards always go through.
 
-**Status: test build (0.2).** Tested in game: a biker hit (non-lethal) was dropped, and every logged event changed
+**Status: test build (0.3).** Tested in game: a biker hit (non-lethal) was dropped, and every logged event changed
 the score by exactly its weight. Being tested: knocking out someone on the phone to the cops, kills still counting,
 and a biker killed by a hit. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
 forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
@@ -18,9 +18,14 @@ forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 
 Needs **ViceHook 0.10.1 or newer** in your layer's mods folder
 ([releases](https://github.com/0x000NULL/vicehook/releases); Kerosene and ViceMenu installs already have it).
-Copy `FairProfile.asi` and `FairProfileEvents.txt` next to `ViceHook.dll`, then start the game (or press Insert to
-reload plugins). "Fair Profile 0.2: non-lethal hits and bikers don't count against your profile" shows when it's on.
-To remove it, delete the two files.
+
+- **Easiest:** download `fair-profile-0.3.0.zip` from this repo's Releases, then run ViceHook's installer with it (from
+  ViceHook 0.14's release zip, in a command prompt in its folder): `install.bat -Mod path\to\fair-profile-0.3.0.zip`. It puts
+  the plugin into every launcher's mods folder it finds. `install.bat -RemoveMod fair-profile` takes it out again.
+- **By hand:** open the zip and copy `asi\FairProfile.asi` into your layer's mods folder, next to `ViceHook.dll`.
+
+Then start the game (or press Insert to reload plugins). "Fair Profile 0.3: non-lethal hits and bikers don't count
+against your profile" shows when it's on. To remove it by hand, delete `FairProfile.asi`.
 
 With ViceHook 0.14 or newer, riders are remembered from just before a hit, so a biker thrown off before the game
 scores the hit still counts as a biker. With older builds the plugin sees the victim from the hit on.
@@ -29,8 +34,8 @@ scores the hit still counts as a biker. With older builds the plugin sees the vi
 
 Every change to Jason's or Lucia's profile goes through one function of the game (at `0x14451CE00` in 1.0.2.1:
 character, event, victim), which the scripts reach through native `0x708516B9C4A33070`. The plugin hooks it. A
-penalty (an event with a negative weight in `FairProfileEvents.txt`, which lists the 563 events and weights of the
-game's story `temperamenttuning.zmt`) is held for one frame; then the plugin looks at the victim and either drops it
+penalty (an event with a negative weight in the game's story `temperamenttuning.zmt`, whose 563 events and weights
+are built into the plugin; a `FairProfileEvents.txt` beside it overrides them) is held for one frame; then the plugin looks at the victim and either drops it
 or hands it back to the game, which scores it exactly as it would have. `FairProfile.log` (next to the plugin) lists
 every event and decision, and each score change.
 
@@ -41,10 +46,10 @@ The score itself, its tiers and the natives that read it were documented by
 ## Build
 
 `build.bat` (MSVC 2022 Build Tools, x64) builds `build\FairProfile.asi` from `src\fairprofile.cpp` against the
-ViceHook SDK in `sdk\`.
+ViceHook SDK in `sdk\`. `tools\events_to_inc.py` turns `FairProfileEvents.txt` into `src\events.inc`.
 
 ## License
 
 MIT (LICENSE). The ViceHook SDK in `sdk\` is MIT (`sdk/LICENSE-ViceHook`); its `natives.h` is adapted from the GTA VI
-NativeDB (CC BY 4.0), see `sdk/NOTICE-ViceHook.md`. `FairProfileEvents.txt` holds event ids and weights read from the
-game's tuning file.
+NativeDB (CC BY 4.0), see `sdk/NOTICE-ViceHook.md`. `FairProfileEvents.txt` and `src/events.inc` hold event ids and
+weights read from the game's tuning file.

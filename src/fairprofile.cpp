@@ -1,4 +1,4 @@
-// Fair Profile 0.2 (test build): fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
+// Fair Profile 0.3 (test build): fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
 //
 // Rules:
 //   1. Non-lethal is fine: a penalty whose victim is still alive (knocked out, hit, shot but not killed) doesn't count.
@@ -10,7 +10,7 @@
 // How: every change to Jason's or Lucia's profile goes through one function, at 0x14451CE00 (ECX character key, EDX
 // event, R8 pointer to the victim's 16-byte entity), reached from native 0x708516B9C4A33070 (character, event,
 // victim). The plugin jumps from its first 15 bytes (no relative addresses in them) to a hook. A penalty (negative
-// weight in FairProfileEvents.txt, read from the game's story tuning file) is held there; a frame later, on the
+// weight in the event table: the game's story tuning file, built in) is held there; a frame later, on the
 // plugin's own script fiber where natives are safe, the plugin looks at the victim and either drops it or hands it
 // back to the game through the same native, which then scores it as it would have.
 //
@@ -81,12 +81,23 @@ struct EventInfo {
 };
 EventInfo g_events[1024];
 int g_eventCount = 0;
+bool g_eventsFromFile = false;
+
+// The game's 563 events, built in (tools/events_to_inc.py); FairProfileEvents.txt beside the plugin overrides them.
+const EventInfo kBuiltInEvents[] = {
+#include "events.inc"
+};
 
 void loadEvents() {
     char path[MAX_PATH];
     snprintf(path, sizeof path, "%sFairProfileEvents.txt", g_dir);
     FILE* f = nullptr;
-    if (fopen_s(&f, path, "r") != 0 || !f) return;
+    if (fopen_s(&f, path, "r") != 0 || !f) {
+        for (const EventInfo& e : kBuiltInEvents)
+            if (g_eventCount < 1024) g_events[g_eventCount++] = e;
+        return;
+    }
+    g_eventsFromFile = true;
     char line[256];
     while (g_eventCount < 1024 && fgets(line, sizeof line, f)) {
         unsigned id = 0, ticker = 0, off = 0;
@@ -309,8 +320,8 @@ float scoreOf(uint32_t character) { return vh::invoke<float>(0xDBC5FD94E329B1B7u
 
 void scriptMain() {
     loadEvents();
-    logf("0.2 loaded (ViceHook %06X, game %u): %d events in FairProfileEvents.txt", getHookVersion(), getGameVersion(),
-         g_eventCount);
+    logf("0.3 loaded (ViceHook %06X, game %u): %d events (%s)", getHookVersion(), getGameVersion(), g_eventCount,
+         g_eventsFromFile ? "from FairProfileEvents.txt" : "built in");
     if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll"))
         g_worldGetAll = reinterpret_cast<WorldGetAll>(GetProcAddress(vh, "worldGetAll"));
     logf(g_worldGetAll ? "riders: remembered from every ped in the world" : "riders: seen from the hit on (this ViceHook can't list peds)");
@@ -325,12 +336,12 @@ void scriptMain() {
     }
     if (!ok) {
         logf(g_eventCount ? "couldn't find the scoring function (not build 1.0.2.1?): nothing hooked"
-                          : "FairProfileEvents.txt is missing: nothing hooked");
+                          : "no events: nothing hooked");
         showNotification("Fair Profile: not active (see FairProfile.log)");
         for (;;) WAIT(1000);
     }
     logf("hooked the scoring function at game+%llX", (unsigned long long)(g_target - g_base));
-    showNotification("Fair Profile 0.2: non-lethal hits and bikers don't count against your profile");
+    showNotification("Fair Profile 0.3: non-lethal hits and bikers don't count against your profile");
 
     float lastJ = scoreOf(kJason), lastL = scoreOf(kLucia);
     logf("scores now: Jason %.2f, Lucia %.2f", lastJ, lastL);
