@@ -9,9 +9,9 @@ fairer:
   mobility scooter or motorcycle, even if it kills them.
 - Everything else is unchanged, and rewards always go through.
 
-**Status: test build (0.3).** Tested in game: a biker hit (non-lethal) was dropped, and every logged event changed
-the score by exactly its weight. Being tested: knocking out someone on the phone to the cops, kills still counting,
-and a biker killed by a hit. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
+**Version 0.4.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are
+dropped; kills and executions still count; every logged event changes the score by exactly its weight. A biker
+knocked off and then run over later is covered with ViceHook 0.14 or newer. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
 forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 
 ## Install
@@ -19,15 +19,15 @@ forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 Needs **ViceHook 0.10.1 or newer** in your layer's mods folder
 ([releases](https://github.com/0x000NULL/vicehook/releases); Kerosene and ViceMenu installs already have it).
 
-- **Easiest:** download `fair-profile-0.3.0.zip` from this repo's Releases, then run ViceHook's installer with it (from
-  ViceHook 0.14's release zip, in a command prompt in its folder): `install.bat -Mod path\to\fair-profile-0.3.0.zip`. It puts
+- **Easiest:** download `fair-profile-0.4.0.zip` from this repo's Releases, then run ViceHook's installer with it (from
+  ViceHook 0.14's release zip, in a command prompt in its folder): `install.bat -Mod path\to\fair-profile-0.4.0.zip`. It puts
   the plugin into every launcher's mods folder it finds. `install.bat -RemoveMod fair-profile` takes it out again.
 - **By hand:** open the zip and copy `asi\FairProfile.asi` into your layer's mods folder, next to `ViceHook.dll`.
 
-Then start the game (or press Insert to reload plugins). "Fair Profile 0.3: non-lethal hits and bikers don't count
+Then start the game (or press Insert to reload plugins). "Fair Profile 0.4: non-lethal hits and bikers don't count
 against your profile" shows when it's on. To remove it by hand, delete `FairProfile.asi`.
 
-With ViceHook 0.14 or newer, riders are remembered from just before a hit, so a biker thrown off before the game
+With ViceHook 0.14 or newer, riders are remembered (for 2 minutes) from before a hit, so a biker thrown off before the game
 scores the hit still counts as a biker. With older builds the plugin sees the victim from the hit on.
 
 ## How it works

@@ -1,10 +1,10 @@
-// Fair Profile 0.3 (test build): fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
+// Fair Profile 0.4 (test build): fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
 //
 // Rules:
 //   1. Non-lethal is fine: a penalty whose victim is still alive (knocked out, hit, shot but not killed) doesn't count.
 //      Killing still counts.
 //   2. Bikers are exempt: no penalty for hitting or running over someone who was riding a bicycle, e-bike, scooter,
-//      mobility scooter or motorcycle (within the last 30 seconds), even if it kills them.
+//      mobility scooter or motorcycle (within the last 2 minutes), even if it kills them.
 //   Rewards, zero-weight events and the game's own tier steps always go through unchanged.
 //
 // How: every change to Jason's or Lucia's profile goes through one function, at 0x14451CE00 (ECX character key, EDX
@@ -121,7 +121,7 @@ struct Seen {
     DWORD when;
 };
 constexpr int kRiders = 256;
-constexpr DWORD kRiderMemoryMs = 30000;
+constexpr DWORD kRiderMemoryMs = 120000;  // knocked off, then run over a while later: still a biker
 Seen g_riders[kRiders];
 int g_nextRider = 0;
 
@@ -193,9 +193,34 @@ void __fastcall hooked(uint64_t rcx, uint64_t rdx, uint64_t r8, uint64_t r9) {
     if (!penalty) g_original(rcx, rdx, r8, r9);
 }
 
+// The second way in: native 0x4049F64BD9922282 (character, event, float amount) -> 0x14451CE40, which scores an event
+// with the amount the script gives instead of the table's weight (seen once: a story script pushing Lucia from 2.5 to
+// exactly -25). Logged only, passed on unchanged.
+const uint8_t kPrologue2[17] = {0x56, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24,
+                                0x20, 0xC5, 0xF8, 0x28, 0xF2, 0x89, 0xD6};
+uint8_t* g_target2 = nullptr;
+uint8_t g_saved2[17];
+using Fn2 = void(__fastcall*)(uint64_t, uint64_t, float);
+Fn2 g_original2 = nullptr;
+struct AmountCall {
+    uint32_t character, event;
+    float amount;
+};
+AmountCall g_amounts[64];
+volatile LONG g_aHead = 0, g_aTail = 0;
+
+void __fastcall hooked2(uint64_t rcx, uint64_t rdx, float amount) {
+    LONG h = g_aHead;
+    if (h - g_aTail < 64) {
+        g_amounts[h % 64] = {(uint32_t)rcx, (uint32_t)rdx, amount};
+        g_aHead = h + 1;
+    }
+    g_original2(rcx, rdx, amount);
+}
+
 const uint8_t kPrologue[15] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x4C, 0x89, 0xC6, 0x89, 0xD7, 0x89, 0x54, 0x24, 0x24};
 
-uint8_t* findPrologue(uint8_t* base) {
+uint8_t* findBytes(uint8_t* base, const uint8_t* bytes, size_t len) {
     auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
     auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
     IMAGE_SECTION_HEADER* s = IMAGE_FIRST_SECTION(nt);
@@ -205,8 +230,8 @@ uint8_t* findPrologue(uint8_t* base) {
         size_t n = s->Misc.VirtualSize;
         uint8_t* found = nullptr;
         int count = 0;
-        for (size_t k = 0; k + sizeof kPrologue <= n; ++k) {
-            if (p[k] == 0x56 && memcmp(p + k, kPrologue, sizeof kPrologue) == 0) {
+        for (size_t k = 0; k + len <= n; ++k) {
+            if (p[k] == bytes[0] && memcmp(p + k, bytes, len) == 0) {
                 if (!count) found = p + k;
                 ++count;
             }
@@ -223,9 +248,63 @@ void writeAbsJump(uint8_t* at, const void* to) {  // jmp qword ptr [rip+0]; dq t
     memcpy(at + 6, &to, 8);
 }
 
+// The amount path's start isn't unique by its first bytes (14 functions share them), so it's found through its native's
+// handler: the handler's tail loads the native's id (mov rcx, 0x4049F64BD9922282), and a little before that it calls
+// the function after mov edx,[rax+8] (8B 50 08 E8 rel32). The call's target must start with kPrologue2.
+uint8_t* findAmountPath(uint8_t* base) {
+    static const uint8_t id[10] = {0x48, 0xB9, 0x82, 0x22, 0x92, 0xD9, 0x4B, 0xF6, 0x49, 0x40};
+    uint8_t* at = findBytes(base, id, sizeof id);
+    if (!at) return nullptr;
+    for (uint8_t* p = at - 4; p > at - 0x60; --p) {
+        if (p[0] == 0x8B && p[1] == 0x50 && p[2] == 0x08 && p[3] == 0xE8) {
+            int32_t rel;
+            memcpy(&rel, p + 4, 4);
+            uint8_t* target = p + 8 + rel;
+            __try {
+                return memcmp(target, kPrologue2, sizeof kPrologue2) == 0 ? target : nullptr;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return nullptr;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Jumps from TARGET's first LEN bytes (no relative addresses in them) to HOOK; *ORIGINAL calls the function as it was.
+bool hookAt(uint8_t* target, size_t len, const void* hook, void** original, uint8_t* saved) {
+    auto tramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tramp) return false;
+    memcpy(tramp, target, len);
+    writeAbsJump(tramp + len, target + len);
+    *original = tramp;
+    memcpy(saved, target, len);
+    DWORD old = 0;
+    if (!VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old)) return false;
+    writeAbsJump(target, hook);
+    for (size_t i = 14; i < len; ++i) target[i] = 0x90;
+    DWORD dummy = 0;
+    VirtualProtect(target, len, old, &dummy);
+    FlushInstructionCache(GetCurrentProcess(), target, len);
+    return true;
+}
+
+void unhookAt(uint8_t* target, size_t len, const uint8_t* saved) {
+    DWORD old = 0;
+    if (target && VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old)) {
+        memcpy(target, saved, len);
+        DWORD dummy = 0;
+        VirtualProtect(target, len, old, &dummy);
+        FlushInstructionCache(GetCurrentProcess(), target, len);
+    }
+}
+
 bool install() {
-    g_target = findPrologue(g_base);
+    g_target = findBytes(g_base, kPrologue, sizeof kPrologue);
     if (!g_target) return false;
+    g_target2 = findAmountPath(g_base);
+    if (g_target2 && !hookAt(g_target2, sizeof kPrologue2, reinterpret_cast<void*>(&hooked2),
+                             reinterpret_cast<void**>(&g_original2), g_saved2))
+        g_target2 = nullptr;
     auto tramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!tramp) return false;
     memcpy(tramp, g_target, 15);              // the 15 bytes we cover, unchanged (no relative addresses in them)
@@ -305,14 +384,9 @@ void uninstall() {
         char about[300];
         if (c.held && !exemption(c, GetTickCount(), about, sizeof about)) handBack(c);
     }
-    DWORD old = 0;
-    if (VirtualProtect(g_target, 15, PAGE_EXECUTE_READWRITE, &old)) {
-        memcpy(g_target, g_saved, 15);
-        DWORD dummy = 0;
-        VirtualProtect(g_target, 15, old, &dummy);
-        FlushInstructionCache(GetCurrentProcess(), g_target, 15);
-        logf("hook taken out");
-    }
+    unhookAt(g_target, 15, g_saved);
+    if (g_target2) unhookAt(g_target2, sizeof kPrologue2, g_saved2);
+    logf("hooks taken out");
     // The trampoline stays allocated: a call already inside it must be able to finish.
 }
 
@@ -320,7 +394,7 @@ float scoreOf(uint32_t character) { return vh::invoke<float>(0xDBC5FD94E329B1B7u
 
 void scriptMain() {
     loadEvents();
-    logf("0.3 loaded (ViceHook %06X, game %u): %d events (%s)", getHookVersion(), getGameVersion(), g_eventCount,
+    logf("0.4 loaded (ViceHook %06X, game %u): %d events (%s)", getHookVersion(), getGameVersion(), g_eventCount,
          g_eventsFromFile ? "from FairProfileEvents.txt" : "built in");
     if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll"))
         g_worldGetAll = reinterpret_cast<WorldGetAll>(GetProcAddress(vh, "worldGetAll"));
@@ -340,8 +414,9 @@ void scriptMain() {
         showNotification("Fair Profile: not active (see FairProfile.log)");
         for (;;) WAIT(1000);
     }
-    logf("hooked the scoring function at game+%llX", (unsigned long long)(g_target - g_base));
-    showNotification("Fair Profile 0.3: non-lethal hits and bikers don't count against your profile");
+    logf("hooked the scoring function at game+%llX%s", (unsigned long long)(g_target - g_base),
+         g_target2 ? ", and the amount path too" : " (the amount path wasn't found)");
+    showNotification("Fair Profile 0.4: non-lethal hits and bikers don't count against your profile");
 
     float lastJ = scoreOf(kJason), lastL = scoreOf(kLucia);
     logf("scores now: Jason %.2f, Lucia %.2f", lastJ, lastL);
@@ -369,6 +444,12 @@ void scriptMain() {
             else
                 logf("%s event 0x%08X (not in the table): %s", who(c.character), c.event, what);
             if (about[0]) logf("    %s", about);
+        }
+        while (g_aTail != g_aHead) {
+            AmountCall a = g_amounts[g_aTail % 64];
+            g_aTail = g_aTail + 1;
+            logf("%s event 0x%08X with an amount from the script: %+.2f (passed, not judged)", who(a.character), a.event,
+                 a.amount);
         }
         if (g_dropped != dropped) {
             logf("%ld calls passed on without a look (queue full)", g_dropped - dropped);
