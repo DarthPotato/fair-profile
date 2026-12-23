@@ -1,10 +1,11 @@
-// Fair Profile 0.4 (test build): fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
+// Fair Profile 0.5: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
 //
 // Rules:
 //   1. Non-lethal is fine: a penalty whose victim is still alive (knocked out, hit, shot but not killed) doesn't count.
 //      Killing still counts.
 //   2. Bikers are exempt: no penalty for hitting or running over someone who was riding a bicycle, e-bike, scooter,
 //      mobility scooter or motorcycle (within the last 2 minutes), even if it kills them.
+//   3. ACAB (FairProfile.ini, off unless you turn it on): no penalty for killing cops, anyone in the game's COP group.
 //   Rewards, zero-weight events and the game's own tier steps always go through unchanged.
 //
 // How: every change to Jason's or Lucia's profile goes through one function, at 0x14451CE00 (ECX character key, EDX
@@ -15,8 +16,8 @@
 // back to the game through the same native, which then scores it as it would have.
 //
 // FairProfile.log, next to this .asi: every event with its weight, the victim, and what was decided; each score
-// change. A plugin reload (Insert) takes the hook out. Riders are noticed best with ViceHook 0.14 or newer (it lists
-// every ped, so riders are remembered before a hit); older ViceHook builds see the victim only from the hit on.
+// change. A plugin reload (Insert) takes the hook out. Riders and cops nearby are remembered from before a hit
+// (every ped from ViceHook 0.14's worldGetAll, or, where that can't, from the game's own search around the player).
 #include "natives.h"
 
 #include <intrin.h>
@@ -115,30 +116,66 @@ const EventInfo* eventInfo(uint32_t id) {
     return nullptr;
 }
 
-// ---- Riders seen lately ------------------------------------------------------------------------------------------------
+// ---- Riders and cops seen lately ---------------------------------------------------------------------------------------
 struct Seen {
     Entity ped;
     DWORD when;
 };
-constexpr int kRiders = 256;
-constexpr DWORD kRiderMemoryMs = 120000;  // knocked off, then run over a while later: still a biker
-Seen g_riders[kRiders];
-int g_nextRider = 0;
+constexpr DWORD kMemoryMs = 120000;  // knocked off, then run over a while later: still a biker
+template <int N>
+struct Memory {
+    Seen seen[N];
+    int next = 0;
+    void remember(Entity ped, DWORD now) {
+        for (Seen& s : seen)
+            if (s.ped == ped) {
+                s.when = now;
+                return;
+            }
+        seen[next] = {ped, now};
+        next = (next + 1) % N;
+    }
+    bool has(Entity ped, DWORD now) const {
+        for (const Seen& s : seen)
+            if (s.ped == ped && now - s.when <= kMemoryMs) return true;
+        return false;
+    }
+};
+Memory<256> g_riders;
+Memory<256> g_cops;
 
-void rememberRider(Entity ped, DWORD now) {
-    for (Seen& s : g_riders)
-        if (s.ped == ped) {
-            s.when = now;
-            return;
+// ---- Settings (FairProfile.ini, read again whenever it's saved) ------------------------------------------------------------
+bool g_acab = false;
+
+// True when the file was new or changed.
+bool readSettings() {
+    static FILETIME last = {};
+    static bool first = true;
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%sFairProfile.ini", g_dir);
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a)) {
+        if (!first) return false;
+        FILE* f = nullptr;
+        if (fopen_s(&f, path, "w") == 0 && f) {
+            fputs("; Fair Profile. You can change this while you play: save the file and it counts right away.\n"
+                  "[FairProfile]\n"
+                  "; ACAB: yes = killing cops doesn't count against your Criminal Profile either. no = it does, as in the game.\n"
+                  "acab=no\n", f);
+            fclose(f);
         }
-    g_riders[g_nextRider] = {ped, now};
-    g_nextRider = (g_nextRider + 1) % kRiders;
-}
-
-bool wasRiding(Entity ped, DWORD now) {
-    for (const Seen& s : g_riders)
-        if (s.ped == ped && now - s.when <= kRiderMemoryMs) return true;
-    return false;
+        if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a)) {
+            first = false;
+            return false;
+        }
+    }
+    if (!first && CompareFileTime(&a.ftLastWriteTime, &last) == 0) return false;
+    first = false;
+    last = a.ftLastWriteTime;
+    char v[16] = "";
+    GetPrivateProfileStringA("FairProfile", "acab", "no", v, sizeof v, path);
+    g_acab = v[0] == 'y' || v[0] == 'Y' || v[0] == '1' || v[0] == 't' || v[0] == 'T' || _strnicmp(v, "on", 2) == 0;
+    return true;
 }
 
 // ---- The hook ------------------------------------------------------------------------------------------------------
@@ -336,18 +373,50 @@ bool ridingNow(Entity ped) {
     return veh.valid() && ENTITY::DOES_ENTITY_EXIST(veh) && isRiderModel(modelKey(veh));
 }
 
-// ViceHook 0.14+: list every ped, and remember the riders, so a rider thrown off before the penalty still counts.
+constexpr uint32_t kCopGroup = 0xA49E591C;  // joaat("COP"): police and SWAT are created in it (Kerosene's research)
+bool isCop(Entity ped) { return (uint32_t)PED::GET_PED_RELATIONSHIP_GROUP_HASH(ped) == kCopGroup; }
+
+// Every ped nearby. ViceHook 0.14+ lists them; under VISE its worldGetAll is there but only returns -1, so there (and with
+// an older ViceHook) the game's own search is used: everything of a kind around a point, into an itemset.
 using WorldGetAll = int (*)(int, Entity*, int);
 WorldGetAll g_worldGetAll = nullptr;
 Entity g_peds[1024];
 
-void scanRiders(DWORD now) {
-    if (!g_worldGetAll) return;
-    int n = g_worldGetAll(VH_WORLD_PEDS, g_peds, 1024);
-    if (n < 0) return;
-    if (n > 1024) n = 1024;
-    for (int i = 0; i < n; ++i)
-        if (g_peds[i].valid() && ridingNow(g_peds[i])) rememberRider(g_peds[i], now);
+int listPeds() {
+    if (g_worldGetAll) {
+        int n = g_worldGetAll(VH_WORLD_PEDS, g_peds, 1024);
+        if (n >= 0) return n > 1024 ? 1024 : n;
+        g_worldGetAll = nullptr;
+        logf("this ViceHook can't list the peds: using the game's own search");
+    }
+    Ped me = PLAYER::PLAYER_PED_ID();
+    if (!me.valid() || !ENTITY::DOES_ENTITY_EXIST(me)) return 0;
+    int set = ITEMSET::CREATE_ITEMSET(TRUE);
+    if (!ITEMSET::IS_ITEMSET_VALID(set)) return 0;
+    vh::invoke<int>(0xF9ACE1E1A64A83B4ull, ENTITY::GET_ENTITY_COORDS(me, TRUE), 150.0f, set, 1);  // _GET_ENTITIES_NEAR_POINT, 1: peds
+    int size = ITEMSET::GET_ITEMSET_SIZE(set), n = 0;
+    for (int i = 0; i < size && n < 1024; ++i) {
+        int item = ITEMSET::GET_INDEXED_ITEM_IN_ITEMSET(i, set);
+        if (!item) continue;
+        Entity e = vh::invoke<Entity>(0xBF98232BC004EAACull, item);  // _GET_PED_FROM_INDEXED_ITEM
+        if (e.valid()) g_peds[n++] = e;
+    }
+    ITEMSET::DESTROY_ITEMSET(set);
+    return n;
+}
+
+void scanPeds(DWORD now) {
+    static bool said = false;
+    int n = listPeds(), riders = 0, cops = 0;
+    for (int i = 0; i < n; ++i) {
+        if (!g_peds[i].valid() || !ENTITY::DOES_ENTITY_EXIST(g_peds[i])) continue;
+        if (ridingNow(g_peds[i])) g_riders.remember(g_peds[i], now), ++riders;
+        if (isCop(g_peds[i])) g_cops.remember(g_peds[i], now), ++cops;
+    }
+    if (!said && n > 1) {
+        said = true;
+        logf("watching the peds nearby: %d now, %d riding, %d cops", n, riders, cops);
+    }
 }
 
 // Decide a held penalty: drop it (the reason) or hand it back (nullptr).
@@ -358,20 +427,23 @@ const char* exemption(const Call& c, DWORD now, char* about, size_t cap) {
     }
     Entity v = c.victim;
     if (!ENTITY::DOES_ENTITY_EXIST(v) || !ENTITY::IS_ENTITY_A_PED(v)) {
-        snprintf(about, cap, "victim gone or not a ped");
-        return nullptr;
+        bool rider = g_riders.has(v, now), cop = g_cops.has(v, now);
+        snprintf(about, cap, "victim gone or not a ped%s%s", rider ? " was-riding" : "", cop ? " cop" : "");
+        return rider ? "a biker" : g_acab && cop ? "a cop" : nullptr;
     }
     bool riding = ridingNow(v);
-    if (riding) rememberRider(v, now);
-    bool rider = riding || wasRiding(v, now);
+    if (riding) g_riders.remember(v, now);
+    bool rider = riding || g_riders.has(v, now);
+    bool cop = isCop(v) || g_cops.has(v, now);
     int health = ENTITY::GET_ENTITY_HEALTH(v);
     bool dead = PED::IS_PED_DEAD_OR_DYING(v, TRUE) != 0 || health <= 0;
     bool ko = PED::WAS_PED_KNOCKED_OUT(v) != 0;
     bool phone = PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(v, TRUE) != 0 || PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(v, FALSE) != 0;
-    snprintf(about, cap, "victim %016llX health %d%s%s%s%s", (unsigned long long)modelKey(v), health, dead ? " dead" : "",
-             ko ? " knocked-out" : "", phone ? " on-phone" : "", rider ? (riding ? " riding" : " was-riding") : "");
+    snprintf(about, cap, "victim %016llX health %d%s%s%s%s%s", (unsigned long long)modelKey(v), health, dead ? " dead" : "",
+             ko ? " knocked-out" : "", phone ? " on-phone" : "", rider ? (riding ? " riding" : " was-riding") : "", cop ? " cop" : "");
     if (rider) return "a biker";
     if (!dead) return "non-lethal";
+    if (g_acab && cop) return "a cop";
     return nullptr;
 }
 
@@ -394,11 +466,12 @@ float scoreOf(uint32_t character) { return vh::invoke<float>(0xDBC5FD94E329B1B7u
 
 void scriptMain() {
     loadEvents();
-    logf("0.4 loaded (ViceHook %06X, game %u): %d events (%s)", getHookVersion(), getGameVersion(), g_eventCount,
+    logf("0.5 loaded (ViceHook %06X, game %u): %d events (%s)", getHookVersion(), getGameVersion(), g_eventCount,
          g_eventsFromFile ? "from FairProfileEvents.txt" : "built in");
     if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll"))
         g_worldGetAll = reinterpret_cast<WorldGetAll>(GetProcAddress(vh, "worldGetAll"));
-    logf(g_worldGetAll ? "riders: remembered from every ped in the world" : "riders: seen from the hit on (this ViceHook can't list peds)");
+    readSettings();
+    logf("ACAB is %s (FairProfile.ini)", g_acab ? "on" : "off");
     g_base = static_cast<uint8_t*>(getGameBase());
     bool ok = false;
     if (g_eventCount > 0) {
@@ -416,12 +489,13 @@ void scriptMain() {
     }
     logf("hooked the scoring function at game+%llX%s", (unsigned long long)(g_target - g_base),
          g_target2 ? ", and the amount path too" : " (the amount path wasn't found)");
-    showNotification("Fair Profile 0.4: non-lethal hits and bikers don't count against your profile");
+    showNotification(g_acab ? "Fair Profile 0.5: non-lethal hits, bikers and cops don't count against your profile"
+                            : "Fair Profile 0.5: non-lethal hits and bikers don't count against your profile");
 
     float lastJ = scoreOf(kJason), lastL = scoreOf(kLucia);
     logf("scores now: Jason %.2f, Lucia %.2f", lastJ, lastL);
     LONG dropped = 0;
-    DWORD lastScan = 0;
+    DWORD lastScan = 0, lastIni = GetTickCount();
     for (;;) {
         DWORD now = GetTickCount();
         while (g_tail != g_head) {
@@ -435,7 +509,7 @@ void scriptMain() {
                 if (!why) handBack(c);
             } else if (c.hasVictim && ENTITY::DOES_ENTITY_EXIST(c.victim) && ENTITY::IS_ENTITY_A_PED(c.victim) &&
                        ridingNow(c.victim)) {
-                rememberRider(c.victim, now);  // a rider in a reward or neutral event: remember for later hits
+                g_riders.remember(c.victim, now);  // a rider in a reward or neutral event: remember for later hits
             }
             const char* what = !c.held ? "passed" : why ? "DROPPED" : "counted";
             if (e)
@@ -457,7 +531,15 @@ void scriptMain() {
         }
         if (now - lastScan >= 250) {
             lastScan = now;
-            scanRiders(now);
+            scanPeds(now);
+        }
+        if (now - lastIni >= 1000) {
+            lastIni = now;
+            bool was = g_acab;
+            if (readSettings() && g_acab != was) {
+                logf("ACAB is %s now", g_acab ? "on" : "off");
+                showNotification(g_acab ? "Fair Profile: ACAB on. Killing cops doesn't count." : "Fair Profile: ACAB off. Killing cops counts again.");
+            }
         }
         float j = scoreOf(kJason), l = scoreOf(kLucia);
         if (j != lastJ) logf("score Jason %.2f -> %.2f (%+.2f)", lastJ, j, j - lastJ);

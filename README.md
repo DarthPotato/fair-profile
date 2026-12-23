@@ -7,32 +7,34 @@ fairer:
   That covers bystanders who are calling the cops on you, drivers, anyone. **Killing still counts.**
 - **Bikers are exempt.** No penalty for hitting or running over someone who was riding a bicycle, e-bike, scooter,
   mobility scooter or motorcycle, even if it kills them.
+- **ACAB (off unless you turn it on).** Killing cops costs nothing either.
 - Everything else is unchanged, and rewards always go through.
 
-**Version 0.4.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are
-dropped; kills and executions still count; every logged event changes the score by exactly its weight. A biker
-knocked off and then run over later is covered with ViceHook 0.14 or newer. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
+**Version 0.5.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
+when the biker was thrown off first; other kills still count; every logged event changes the score by exactly its weight. With
+ACAB on, killing a patrol cop costs nothing; with it off, the usual points. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
 forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 
 ## Install
 
-Needs **ViceHook 0.10.1 or newer** in your layer's mods folder
-([releases](https://github.com/0x000NULL/vicehook/releases); Kerosene and ViceMenu installs already have it).
+You need [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.10.1 or newer (or VISE). Kerosene and ViceMenu installs already
+have ViceHook. Close the game first.
 
-- **Easiest:** download `fair-profile-0.4.0.zip` from this repo's Releases, then run ViceHook's installer with it (from
-  ViceHook 0.14's release zip, in a command prompt in its folder): `install.bat -Mod path\to\fair-profile-0.4.0.zip`. It puts
-  the plugin into every launcher's mods folder it finds. `install.bat -RemoveMod fair-profile` takes it out again.
-  Launchers on any drive are found, larp-more-better too (tested with ViceHook 0.30). If yours isn't, add
-  `-ModsFolder <its mods folder>`.
-- **By hand:** open the zip and copy `asi\FairProfile.asi` into your layer's mods folder, next to `ViceHook.dll`.
-- **If you use VISE:** ViceHook's installer skips that launcher. Copy `asi\FairProfile.asi` into VISE's `plugins` folder
-  (next to `vise_core.dll`) instead.
+**Easiest:** download [`fair-profile-0.5.0.zip`](https://github.com/DarthPotato/fair-profile/releases/latest) and drop it, still zipped, onto
+`install.bat` in the ViceHook folder you unzipped (ViceHook 0.30 or newer).
 
-Then start the game (or press Insert to reload plugins). "Fair Profile 0.4: non-lethal hits and bikers don't count
-against your profile" shows when it's on. To remove it by hand, delete `FairProfile.asi`.
+**By hand, one file:** open the zip and copy `asi\FairProfile.asi` into
 
-With ViceHook 0.14 or newer, riders are remembered (for 2 minutes) from before a hit, so a biker thrown off before the game
-scores the hit still counts as a biker. With older builds the plugin sees the victim from the hit on.
+- your launcher's `mods` folder, next to `ViceHook.dll`, or
+- if you use VISE: its `plugins` folder, next to `vise_core.dll`.
+
+**Remove:** delete `FairProfile.asi`, or run `install.bat -RemoveMod fair-profile`.
+
+## The ACAB setting
+
+`FairProfile.ini` appears next to the plugin the first time you play. Change `acab=no` to `acab=yes` and save the file: it
+counts right away, also while you play. `no` is the default and leaves cops as the game has them. It covers everyone in the
+game's police group; undercover or story cops outside that group count as usual.
 
 ## How it works
 
