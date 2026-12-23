@@ -10,6 +10,8 @@ fairer:
 - **ACAB (off unless you turn it on).** Killing cops costs nothing either.
 - **No sudden whole-tier drops for nothing.** The game can also take you down a whole tier at once. That only counts if a
   penalty counted in the last 5 minutes. (Points a story script sets itself, with its own amount, aren't touched.)
+- **Both of them.** When Jason and Lucia are together, the game gives the other one the same penalty. What doesn't count for one
+  doesn't count for the other.
 - Everything else is unchanged, and rewards always go through.
 
 **Version 0.5.2.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
@@ -57,7 +59,7 @@ The score itself, its tiers and the natives that read it were documented by
 
 ## Changes
 
-- **0.5.2:** works in folders with any letters in their name (a user name in another alphabet, say), tells you when a setting can't be
+- **0.5.2:** a penalty that doesn't count no longer reaches the partner either. Works in folders with any letters in their name (a user name in another alphabet, say), tells you when a setting can't be
   saved, gets along with another mod that hooks the same function, and does nothing on a game version it doesn't know.
 - **0.5.1:** the ACAB switch in ViceMenu and Kerosene, no whole-tier drops for nothing.
 

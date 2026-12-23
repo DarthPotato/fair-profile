@@ -7,6 +7,7 @@
 //      mobility scooter or motorcycle (within the last 2 minutes), even if it kills them.
 //   3. ACAB (FairProfile.ini, off unless you turn it on): no penalty for killing cops, anyone in the game's COP group.
 //   4. The game's whole-tier drops only count if a penalty counted in the last 5 minutes.
+//   5. When Jason and Lucia are together the game gives the other one the same penalty: one that was dropped is dropped there too.
 //   Rewards and other zero-weight events always go through unchanged.
 //
 // How: every change to Jason's or Lucia's profile goes through one function, at 0x14451CE00 (ECX character key, EDX
@@ -246,8 +247,28 @@ void __fastcall hooked(uint64_t rcx, uint64_t rdx, uint64_t r8, uint64_t r9) {
 }
 
 // The second way in: native 0x4049F64BD9922282 (character, event, float amount) -> 0x14451CE40, which scores an event
-// with the amount the script gives instead of the table's weight (seen once: a story script pushing Lucia from 2.5 to
-// exactly -25). Logged only, passed on unchanged.
+// with the amount the script gives instead of the table's weight. Seen for two things: story scripts (one pushed Lucia from
+// 2.5 to exactly -25), and the copy for the partner: when the two are together, the other one gets the same event 0.04 to
+// 0.16 s later. A copy of a penalty that was just dropped is dropped too, one copy for each. Everything else passes.
+struct Dropped {
+    uint32_t character, event;
+    DWORD when;
+};
+Dropped g_lastDropped[16] = {};
+int g_nextDropped = 0;
+constexpr DWORD kCopyMs = 1000;
+void rememberDropped(uint32_t character, uint32_t event, DWORD now) {
+    g_lastDropped[g_nextDropped] = {character, event, now};
+    g_nextDropped = (g_nextDropped + 1) % 16;
+}
+bool copyOfDropped(uint32_t character, uint32_t event, DWORD now) {
+    for (Dropped& d : g_lastDropped)
+        if (d.event == event && d.character && d.character != character && now - d.when <= kCopyMs) {
+            d = {};
+            return true;
+        }
+    return false;
+}
 const uint8_t kPrologue2[17] = {0x56, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24,
                                 0x20, 0xC5, 0xF8, 0x28, 0xF2, 0x89, 0xD6};
 uint8_t* g_target2 = nullptr;
@@ -257,16 +278,22 @@ Fn2 g_original2 = nullptr;
 struct AmountCall {
     uint32_t character, event;
     float amount;
+    bool dropped;
 };
 AmountCall g_amounts[64];
 volatile LONG g_aHead = 0, g_aTail = 0;
 
 void __fastcall hooked2(uint64_t rcx, uint64_t rdx, float amount) {
+    const uint32_t character = (uint32_t)rcx, event = (uint32_t)rdx;
+    const DWORD now = GetTickCount();
+    const bool drop = !g_off && (amount < 0.0f || tierDrop(event)) && copyOfDropped(character, event, now);
     LONG h = g_aHead;
     if (!g_off && h - g_aTail < 64) {
-        g_amounts[h % 64] = {(uint32_t)rcx, (uint32_t)rdx, amount};
+        g_amounts[h % 64] = {character, event, amount, drop};
         g_aHead = h + 1;
     }
+    if (drop) return;
+    if (amount < 0.0f) countedAt(character) = now ? now : 1;
     g_original2(rcx, rdx, amount);
 }
 
@@ -532,18 +559,20 @@ void scriptMain() {
     float lastJ = scoreOf(kJason), lastL = scoreOf(kLucia);
     logf("scores now: Jason %.2f, Lucia %.2f", lastJ, lastL);
     LONG dropped = 0;
-    DWORD lastScan = 0, lastIni = GetTickCount();
+    DWORD lastScan = 0, lastIni = GetTickCount(), lastEvent = 0;
     for (;;) {
         DWORD now = GetTickCount();
         while (g_tail != g_head) {
             Call c = g_queue[g_tail % kQueue];
             g_tail = g_tail + 1;
+            lastEvent = now;
             const EventInfo* e = eventInfo(c.event);
             char about[300] = "";
             const char* why = nullptr;
             if (c.held) {
                 why = judge(c, now, about, sizeof about);
-                if (!why) handBack(c);
+                if (why) rememberDropped(c.character, c.event, now);
+                else handBack(c);
             } else if (c.hasVictim && ENTITY::DOES_ENTITY_EXIST(c.victim) && ENTITY::IS_ENTITY_A_PED(c.victim) &&
                        ridingNow(c.victim)) {
                 g_riders.remember(c.victim, now);  // a rider in a reward or neutral event: remember for later hits
@@ -559,8 +588,9 @@ void scriptMain() {
         while (g_aTail != g_aHead) {
             AmountCall a = g_amounts[g_aTail % 64];
             g_aTail = g_aTail + 1;
-            logf("%s event 0x%08X with an amount from the script: %+.2f (passed, not judged)", who(a.character), a.event,
-                 a.amount);
+            lastEvent = now;
+            logf("%s event 0x%08X with an amount from the script: %+.2f (%s)", who(a.character), a.event, a.amount,
+                 a.dropped ? "the partner's copy of a dropped one: DROPPED" : "passed");
         }
         if (g_dropped != dropped) {
             logf("%ld calls passed on without a look (queue full)", g_dropped - dropped);
@@ -582,6 +612,10 @@ void scriptMain() {
         float j = scoreOf(kJason), l = scoreOf(kLucia);
         if (j != lastJ) logf("score Jason %.2f -> %.2f (%+.2f)", lastJ, j, j - lastJ);
         if (l != lastL) logf("score Lucia %.2f -> %.2f (%+.2f)", lastL, l, l - lastL);
+        if ((j != lastJ || l != lastL) && now - lastEvent > 2000 && (g_counted[0] || g_counted[1])) {
+            g_counted[0] = g_counted[1] = 0;  // changed by itself: another save was loaded, and what counted before it is gone
+            logf("a save was loaded: starting over");
+        }
         lastJ = j;
         lastL = l;
         WAIT(0);
