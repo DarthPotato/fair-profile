@@ -1,6 +1,7 @@
 // The plugin's own files, next to its .asi. Unicode paths of any length, so a folder with letters outside the PC's own
 // code page (a user name, say) works too. Include it once; call files::init in DllMain.
 #pragma once
+#include <share.h>
 #include <windows.h>
 #include <algorithm>
 #include <cstdio>
@@ -28,8 +29,7 @@ inline bool init(HMODULE self) {
 }
 inline std::wstring path(const wchar_t* name) { return g_dir.empty() ? std::wstring() : g_dir + name; }
 inline FILE* open(const wchar_t* name, const wchar_t* mode) {
-    FILE* f = nullptr;
-    return !g_dir.empty() && _wfopen_s(&f, path(name).c_str(), mode) == 0 ? f : nullptr;
+    return g_dir.empty() ? nullptr : _wfsopen(path(name).c_str(), mode, _SH_DENYWR);  // others can read a log that stays open
 }
 inline bool info(const wchar_t* name, WIN32_FILE_ATTRIBUTE_DATA* a) {
     return !g_dir.empty() && GetFileAttributesExW(path(name).c_str(), GetFileExInfoStandard, a);
