@@ -3,9 +3,9 @@
 A [ViceHook](https://github.com/0x000NULL/vicehook) plugin for GTA VI story mode that makes the Criminal Profile
 fairer:
 
-- **Non-lethal is fine.** A penalty whose victim is still alive (knocked out, hit, shot but not killed) doesn't count.
-  That covers bystanders who are calling the cops on you, drivers, anyone. **Killing still counts.** Want it stricter? Turn on
-  **Snitches only** and only people on the phone are free to knock out.
+- **You can stop snitches.** Knocking out (or hitting, or shooting without killing) someone who is calling the cops on you doesn't
+  count. **Killing them still does**, and so does hurting anyone else, as in the game. Want it easier? Turn off **Snitches only** and
+  nobody who survives counts.
 - **Bikers are exempt (you can turn this off).** No penalty for hitting or running over someone who was riding a bicycle, e-bike, scooter,
   mobility scooter or motorcycle, even if it kills them.
 - **ACAB (off unless you turn it on).** Killing cops costs nothing either.
@@ -44,11 +44,11 @@ ViceMenu page needs ViceHook 0.12 or newer; the file below works with any.)
 | Switch | In `FairProfile.ini` | At first | What it does |
 |---|---|---|---|
 | ACAB | `acab` | off | On: killing cops costs nothing. It covers everyone in the game's police group; undercover or story cops outside that group count as usual. |
-| Snitches only | `snitches_only` | off | Off: nobody who survives counts. On: only people who are on the phone, or were in the last two minutes, are free to knock out. Hurting anyone else counts, as in the game. |
+| Snitches only | `snitches_only` | on | On: only people who are on the phone, or were in the last two minutes, are free to knock out. Hurting anyone else counts, as in the game. Off: nobody who survives counts. |
 | Bikers are free | `bikers_free` | on | On: hitting a biker never counts. Off: it does, as in the game. |
 
 Without a menu: `FairProfile.ini` appears next to the plugin the first time you play. Write `yes` or `no` behind a setting and save
-the file: it counts within a few seconds, also while you play.
+the file: it counts within a few seconds, also while you play. A file from an older version gets the new lines at the next start.
 
 ## How it works
 
@@ -67,8 +67,9 @@ The score itself, its tiers and the natives that read it were documented by
 
 - **0.5.2:** much lighter: it used to look at everyone nearby at once, several times a second, which could stutter in busy places or
   with more mods installed. Now it's a few people per frame. Two new switches: Snitches only, and Bikers are free.
+  **Snitches only is on at first**, so knocking out people who aren't on the phone counts again; turn it off to have it as before.
   A penalty that doesn't count no longer reaches the partner either. Works in folders with any letters in their name (a user name in another alphabet, say), tells you when a setting can't be
-  saved, gets along with another mod that hooks the same function, and does nothing on a game version it doesn't know.
+  saved, leaves another mod's hook on the same function alone when plugins are reloaded, and stays off when the game's code isn't what it expects.
 - **0.5.1:** the ACAB switch in ViceMenu and Kerosene, no whole-tier drops for nothing.
 
 ## Build

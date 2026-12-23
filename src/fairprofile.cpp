@@ -1,7 +1,8 @@
 // Fair Profile 0.5.2: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
 //
 // Rules:
-//   1. Non-lethal is fine: a penalty whose victim is still alive (knocked out, hit, shot but not killed) doesn't count.
+//   1. Non-lethal is fine for snitches: a penalty whose victim is still alive (knocked out, hit, shot but not killed) and
+//      was on the phone within the last 2 minutes doesn't count. With "Snitches only" off that goes for everyone.
 //      Killing still counts.
 //   2. Bikers are exempt: no penalty for hitting or running over someone who was riding a bicycle, e-bike, scooter,
 //      mobility scooter or motorcycle (within the last 2 minutes), even if it kills them.
@@ -155,14 +156,15 @@ struct Setting {
 enum { kAcab, kSnitchesOnly, kBikersFree, kSettings };
 Setting g_settings[kSettings] = {
     {L"acab", "ACAB", false},
-    {L"snitches_only", "Snitches only", false},
+    {L"snitches_only", "Snitches only", true},
     {L"bikers_free", "Bikers are free", true},
 };
 bool on(int setting) { return g_settings[setting].on; }
 const wchar_t kIni[] = L"FairProfile.ini", kSection[] = L"FairProfile";
 HMODULE g_module = nullptr;
 
-// True when the file was new or changed. A line that isn't there leaves its setting as it is.
+// True when the file was new or changed. A line that isn't there leaves its setting as it is; at the start it's added, so
+// a file from an older version shows the new settings too.
 bool readSettings() {
     static FILETIME last = {};
     static bool first = true;
@@ -175,9 +177,9 @@ bool readSettings() {
                   "[FairProfile]\n"
                   "; ACAB: yes = killing cops doesn't count against your Criminal Profile either. no = it does, as in the game.\n"
                   "acab=no\n"
-                  "; Snitches only: no = nobody who survives counts against you. yes = only people on the phone are free,\n"
-                  "; hurting or knocking out anyone else counts, as in the game.\n"
-                  "snitches_only=no\n"
+                  "; Snitches only: yes = you can knock out people on the phone for free, hurting anyone else counts, as in the game.\n"
+                  "; no = nobody who survives counts against you.\n"
+                  "snitches_only=yes\n"
                   "; Bikers are free: yes = hitting someone on a bicycle, scooter or motorcycle never counts. no = it does, as in the game.\n"
                   "bikers_free=yes\n", f);
             fclose(f);
@@ -188,12 +190,13 @@ bool readSettings() {
         }
     }
     if (!first && CompareFileTime(&a.ftLastWriteTime, &last) == 0) return false;
-    first = false;
     last = a.ftLastWriteTime;
     for (Setting& g : g_settings) {
         const std::wstring v = files::iniText(kIni, kSection, g.key, L"");
+        if (v.empty() && first && files::iniWrite(kIni, kSection, g.key, g.on ? L"yes" : L"no") && files::info(kIni, &a)) last = a.ftLastWriteTime;
         if (!v.empty()) g.on = wcschr(L"yY1tT", v[0]) || _wcsnicmp(v.c_str(), L"on", 2) == 0;
     }
+    first = false;
     return true;
 }
 
@@ -289,6 +292,10 @@ constexpr DWORD kCopyMs = 1000;
 void rememberDropped(uint32_t character, uint32_t event, DWORD now) {
     g_lastDropped[g_nextDropped] = {character, event, now};
     g_nextDropped = (g_nextDropped + 1) % 16;
+}
+void forgetDropped(uint32_t character, uint32_t event) {
+    for (Dropped& d : g_lastDropped)
+        if (d.event == event && d.character == character) d = {};
 }
 bool copyOfDropped(uint32_t character, uint32_t event, DWORD now) {
     for (Dropped& d : g_lastDropped)
@@ -440,6 +447,7 @@ bool installGuarded() {
 }
 
 void handBack(const Call& c) {
+    forgetDropped(c.character, c.event);  // the next copy for the partner is this one's
     g_replaying = true;
     vh::invoke<void>(kSubmitNative, (int)c.character, (int)c.event, c.victim);
     g_replaying = false;
@@ -481,11 +489,20 @@ bool isCop(Entity ped) { return (uint32_t)PED::GET_PED_RELATIONSHIP_GROUP_HASH(p
 // milliseconds, and calling it four times a second (0.5.1 and older) made the game stutter.
 int g_set = 0;                    // the itemset being read
 int g_watchCount = 0, g_watchNext = 0;
-constexpr DWORD kListMs = 1000;   // a new list this long after the last one, once that's done
-constexpr double kBudgetMs = 0.1; // looking at people stops for this frame after this long: how long one native takes differs
-                                  // a lot from one start of the game to the next (3 to 25 us under ViceHook 0.31)
+// How long one native takes differs a lot from one start of the game to the next (1 to 25 us under ViceHook 0.31). Where it's
+// slow, a round through everyone within 150 m would take seconds, and a biker who came near meanwhile wouldn't be known in
+// time. So there only the nearer ones are looked at, with a little more time in each frame.
+struct Pace {
+    float radius;     // metres
+    DWORD listMs;     // a new list this long after the last one, once that's done
+    double budgetMs;  // looking at people stops for this frame after this long
+};
+constexpr Pace kQuick = {150.0f, 500, 0.1}, kSlow = {90.0f, 1000, 0.2};
+constexpr double kSlowMs = 0.04;  // for one person
+Pace g_pace = kQuick;
 constexpr int kPerFrame = 6;      // and never more people than this in one frame
 constexpr DWORD kFreshMs = 30000; // a rider or cop seen this lately isn't looked at again
+constexpr DWORD kSeenMs = kMemoryMs + kFreshMs;  // so the last look can be this much older
 
 double msSince(LARGE_INTEGER from) {
     static const double perMs = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart / 1000.0; }();
@@ -512,7 +529,7 @@ void startList() {
     if (!me.valid() || !ENTITY::DOES_ENTITY_EXIST(me)) return;
     int set = ITEMSET::CREATE_ITEMSET(TRUE);
     if (!ITEMSET::IS_ITEMSET_VALID(set)) return;
-    vh::invoke<int>(0xF9ACE1E1A64A83B4ull, ENTITY::GET_ENTITY_COORDS(me, TRUE), 150.0f, set, 1);  // _GET_ENTITIES_NEAR_POINT, 1: peds
+    vh::invoke<int>(0xF9ACE1E1A64A83B4ull, ENTITY::GET_ENTITY_COORDS(me, TRUE), g_pace.radius, set, 1);  // _GET_ENTITIES_NEAR_POINT, 1: peds
     g_set = set;
     g_watchCount = ITEMSET::GET_ITEMSET_SIZE(set);
 }
@@ -526,13 +543,16 @@ void watchPeds(DWORD now) {
     static DWORD listed = 0;
     static int riders = 0, cops = 0;
     static bool said = false;
+    static double spent = 0;  // on this round's people, ms
     if (g_watchNext >= g_watchCount) {
+        if (g_watchCount > 4) g_pace = spent / g_watchCount > kSlowMs ? kSlow : kQuick;
+        if (g_watchCount) spent = 0;
         if (g_watchCount > 1 && !said) {
             said = true;
             logf("watching the peds nearby: %d now, %d riding, %d cops%s", g_watchCount, riders, cops, on(kAcab) ? "" : " (only looked for with ACAB on)");
         }
         dropSet();
-        if (listed && now - listed < kListMs) return;
+        if (listed && now - listed < g_pace.listMs) return;
         listed = now ? now : 1;
         riders = cops = 0;
         startList();
@@ -540,18 +560,23 @@ void watchPeds(DWORD now) {
     }
     LARGE_INTEGER began;
     QueryPerformanceCounter(&began);
-    for (int i = 0; i < kPerFrame && g_watchNext < g_watchCount && (!i || msSince(began) < kBudgetMs); ++i) {
+    for (int i = 0; i < kPerFrame && g_watchNext < g_watchCount && (!i || msSince(began) < g_pace.budgetMs); ++i) {
         Entity ped = watchedPed(g_watchNext++);
         if (!ped.valid() || !ENTITY::DOES_ENTITY_EXIST(ped)) continue;
         if (on(kBikersFree)) {
-            if (g_riders.has(ped, now, kFreshMs)) ++riders;
-            else if (ridingCheap(ped)) g_riders.remember(ped, now), ++riders;
+            const bool known = g_riders.has(ped, now, kFreshMs);
+            if (!known && ridingCheap(ped)) g_riders.remember(ped, now);
+            if (known || g_riders.has(ped, now, 0)) {
+                ++riders;
+                continue;  // free whatever else they are
+            }
         }
         if (on(kSnitchesOnly) && onPhone(ped)) g_callers.remember(ped, now);
         if (!on(kAcab)) continue;  // a victim is asked itself; this is only for cops that are gone by then
         if (g_cops.has(ped, now, kFreshMs)) ++cops;
         else if (isCop(ped)) g_cops.remember(ped, now), ++cops;
     }
+    spent += msSince(began);
 }
 
 // Decide a held penalty: drop it (the reason) or hand it back (nullptr).
@@ -562,14 +587,14 @@ const char* exemption(const Call& c, DWORD now, char* about, size_t cap) {
     }
     Entity v = c.victim;
     if (!ENTITY::DOES_ENTITY_EXIST(v) || !ENTITY::IS_ENTITY_A_PED(v)) {
-        bool rider = g_riders.has(v, now), cop = g_cops.has(v, now);
+        bool rider = g_riders.has(v, now, kSeenMs), cop = g_cops.has(v, now, kSeenMs);
         snprintf(about, cap, "victim gone or not a ped%s%s", rider ? " was-riding" : "", cop ? " cop" : "");
         return rider && on(kBikersFree) ? "a biker" : on(kAcab) && cop ? "a cop" : nullptr;
     }
     bool riding = ridingNow(v);
     if (riding) g_riders.remember(v, now);
-    bool rider = riding || g_riders.has(v, now);
-    bool cop = isCop(v) || g_cops.has(v, now);
+    bool rider = riding || g_riders.has(v, now, kSeenMs);
+    bool cop = isCop(v) || g_cops.has(v, now, kSeenMs);
     int health = ENTITY::GET_ENTITY_HEALTH(v);
     bool dead = PED::IS_PED_DEAD_OR_DYING(v, TRUE) != 0 || health <= 0;
     bool ko = PED::WAS_PED_KNOCKED_OUT(v) != 0;
@@ -771,7 +796,7 @@ template <int N> void settingSet(bool value) {
 const MenuMod kMenuMod = {"io.github.darthpotato.fairprofile", "Fair Profile", "0.5.2"};
 const MenuSwitch kMenuSwitches[] = {
     {"ACAB", "On: killing cops doesn't count against your Criminal Profile.", settingGet<kAcab>, settingSet<kAcab>},
-    {"Snitches only", "On: only people on the phone are free to knock out. Off: nobody who survives counts.",
+    {"Snitches only", "On: only people on the phone are free to knock out. Off: everyone who survives is free.",
      settingGet<kSnitchesOnly>, settingSet<kSnitchesOnly>},
     {"Bikers are free", "On: hitting someone on a bicycle, scooter or motorcycle never counts.", settingGet<kBikersFree>,
      settingSet<kBikersFree>},
