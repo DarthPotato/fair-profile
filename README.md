@@ -9,10 +9,10 @@ fairer:
   mobility scooter or motorcycle, even if it kills them.
 - **ACAB (off unless you turn it on).** Killing cops costs nothing either.
 - **No sudden whole-tier drops for nothing.** The game can also take you down a whole tier at once. That only counts if a
-  penalty counted in the last 5 minutes.
+  penalty counted in the last 5 minutes. (Points a story script sets itself, with its own amount, aren't touched.)
 - Everything else is unchanged, and rewards always go through.
 
-**Version 0.5.1.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
+**Version 0.5.2.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
 when the biker was thrown off first; other kills still count; every logged event changes the score by exactly its weight. With
 ACAB on, killing a patrol cop costs nothing; with it off, the usual points. The menu switch and the whole-tier rule are new in
 0.5.1; the whole-tier rule hasn't come up in a test yet. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
@@ -23,7 +23,7 @@ forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 You need [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.10.1 or newer (or VISE). Kerosene and ViceMenu installs already
 have ViceHook. Close the game first.
 
-**Easiest:** download [`fair-profile-0.5.1.zip`](https://github.com/DarthPotato/fair-profile/releases/latest) and drop it, still zipped, onto
+**Easiest:** download [`fair-profile-0.5.2.zip`](https://github.com/DarthPotato/fair-profile/releases/latest) and drop it, still zipped, onto
 `install.bat` in the ViceHook folder you unzipped (ViceHook 0.30 or newer).
 
 **By hand, one file:** open the zip and copy `asi\FairProfile.asi` into
@@ -35,7 +35,8 @@ have ViceHook. Close the game first.
 
 ## The ACAB setting
 
-Switch it in game: **ViceMenu > Plugins > Fair Profile** or **Kerosene > Addons > Fair Profile**. It's remembered.
+Switch it in game: **ViceMenu > Plugins > Fair Profile** or **Kerosene > Addons > Fair Profile**. It's remembered. (The ViceMenu page
+needs ViceHook 0.12 or newer; the file below works with any.)
 
 Without a menu: `FairProfile.ini` appears next to the plugin the first time you play. Change `acab=no` to `acab=yes` and save the file: it
 counts right away, also while you play. `no` is the default and leaves cops as the game has them. It covers everyone in the
@@ -46,13 +47,19 @@ game's police group; undercover or story cops outside that group count as usual.
 Every change to Jason's or Lucia's profile goes through one function of the game (at `0x14451CE00` in 1.0.2.1:
 character, event, victim), which the scripts reach through native `0x708516B9C4A33070`. The plugin hooks it. A
 penalty (an event with a negative weight in the game's story `temperamenttuning.zmt`, whose 563 events and weights
-are built into the plugin; a `FairProfileEvents.txt` beside it overrides them) is held for one frame; then the plugin looks at the victim and either drops it
+are built into the plugin; lines of a `FairProfileEvents.txt` beside it replace or add single ones) is held for one frame; then the plugin looks at the victim and either drops it
 or hands it back to the game, which scores it exactly as it would have. `FairProfile.log` (next to the plugin) lists
 every event and decision, and each score change.
 
 The research behind it: [gta6-mod-research](https://github.com/DarthPotato/gta6-mod-research) (Criminal Profile).
 The score itself, its tiers and the natives that read it were documented by
 [Kerosene's research](https://github.com/ACDevkit/Kerosene/tree/main/research/temperament).
+
+## Changes
+
+- **0.5.2:** works in folders with any letters in their name (a user name in another alphabet, say), tells you when a setting can't be
+  saved, gets along with another mod that hooks the same function, and does nothing on a game version it doesn't know.
+- **0.5.1:** the ACAB switch in ViceMenu and Kerosene, no whole-tier drops for nothing.
 
 ## Build
 

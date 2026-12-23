@@ -22,13 +22,16 @@ inline int g_page = 0, g_item = -1;
 inline BOOL (*g_itemSet)(int, int, int) = nullptr;
 inline const KeroseneApiV1* g_kero = nullptr;
 inline KeroItem g_keroItem = 0;
+inline bool g_keroTicks = false;  // Kerosene calls us every frame: its items are changed there, on its own fiber
+inline int g_keroWant = -1;      // the value its switch should get there; -1: nothing to do
 }  // namespace menuswitch
 
 inline void menuSwitchSync() {
     using namespace menuswitch;
     const int on = menuSwitchGet() ? 1 : 0;
     if (g_itemSet && g_page > 0 && g_item >= 0) g_itemSet(g_page, g_item, on);
-    if (g_kero && g_keroItem) g_kero->item_set_toggle(g_kero->context, g_keroItem, on);
+    if (g_keroTicks) g_keroWant = on;
+    else if (g_kero && g_keroItem) g_kero->item_set_toggle(g_kero->context, g_keroItem, on);
 }
 
 inline void menuSwitchUsed(bool on) {
@@ -78,11 +81,18 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const KeroMenu menu = api->menu_create(api->context, kMenuSwitch.name);
     g_keroItem = api->add_toggle(api->context, menu, kMenuSwitch.label, kMenuSwitch.description, menuSwitchGet() ? 1 : 0,
                                  [](void*, int32_t value) { menuSwitchUsed(value != 0); }, nullptr);
+    g_keroTicks = api->register_tick(api->context, [](void*, double) {
+        if (g_keroWant < 0 || !g_kero || !g_keroItem) return;
+        g_kero->item_set_toggle(g_kero->context, g_keroItem, g_keroWant);
+        g_keroWant = -1;
+    }, nullptr) == KEROSENE_OK;
     return KEROSENE_OK;
 }
 
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     menuswitch::g_kero = nullptr;
     menuswitch::g_keroItem = 0;
+    menuswitch::g_keroTicks = false;
+    menuswitch::g_keroWant = -1;
 }
 }

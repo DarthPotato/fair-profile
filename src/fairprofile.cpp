@@ -1,4 +1,4 @@
-// Fair Profile 0.5.1: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
+// Fair Profile 0.5.2: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
 //
 // Rules:
 //   1. Non-lethal is fine: a penalty whose victim is still alive (knocked out, hit, shot but not killed) doesn't count.
@@ -27,12 +27,10 @@
 #include <cstdio>
 #include <cstring>
 
+#include "files.h"
 #include "menu_switch.h"
 
 namespace {
-
-char g_dir[MAX_PATH] = {};
-char g_logPath[MAX_PATH] = {};
 
 void logf(const char* fmt, ...) {
     char line[768];
@@ -40,14 +38,11 @@ void logf(const char* fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
-    if (g_logPath[0]) {
-        FILE* f = nullptr;
-        if (fopen_s(&f, g_logPath, "a") == 0 && f) {
-            SYSTEMTIME t;
-            GetLocalTime(&t);
-            fprintf(f, "%02d:%02d:%02d.%03d  %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
-            fclose(f);
-        }
+    if (FILE* f = files::open(L"FairProfile.log", L"a")) {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        fprintf(f, "%02d:%02d:%02d.%03d  %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
+        fclose(f);
     }
     char tagged[800];
     snprintf(tagged, sizeof tagged, "[FairProfile] %s", line);
@@ -85,30 +80,31 @@ struct EventInfo {
 };
 EventInfo g_events[1024];
 int g_eventCount = 0;
-bool g_eventsFromFile = false;
+int g_eventsFromFile = 0;
 
-// The game's 563 events, built in (tools/events_to_inc.py); FairProfileEvents.txt beside the plugin overrides them.
+// The game's 563 events, built in (tools/events_to_inc.py); lines of a
+// FairProfileEvents.txt beside the plugin replace or add single ones.
 const EventInfo kBuiltInEvents[] = {
 #include "events.inc"
 };
 
 void loadEvents() {
-    char path[MAX_PATH];
-    snprintf(path, sizeof path, "%sFairProfileEvents.txt", g_dir);
-    FILE* f = nullptr;
-    if (fopen_s(&f, path, "r") != 0 || !f) {
-        for (const EventInfo& e : kBuiltInEvents)
-            if (g_eventCount < 1024) g_events[g_eventCount++] = e;
-        return;
-    }
-    g_eventsFromFile = true;
+    for (const EventInfo& e : kBuiltInEvents)
+        if (g_eventCount < 1024) g_events[g_eventCount++] = e;
+    FILE* f = files::open(L"FairProfileEvents.txt", L"r");
+    if (!f) return;
     char line[256];
-    while (g_eventCount < 1024 && fgets(line, sizeof line, f)) {
+    while (fgets(line, sizeof line, f)) {
         unsigned id = 0, ticker = 0, off = 0;
         float w = 0;
         int a = 0, b = 0;
-        if (sscanf_s(line, "0x%x\t+0x%x\t%f\t%d\t%d\t0x%x", &id, &off, &w, &a, &b, &ticker) == 6)
-            g_events[g_eventCount++] = {id, w, a, b, ticker};
+        if (sscanf_s(line, "0x%x\t+0x%x\t%f\t%d\t%d\t0x%x", &id, &off, &w, &a, &b, &ticker) != 6) continue;
+        int i = 0;
+        while (i < g_eventCount && g_events[i].id != id) ++i;
+        if (i >= 1024) break;
+        g_events[i] = {id, w, a, b, ticker};
+        if (i == g_eventCount) ++g_eventCount;
+        ++g_eventsFromFile;
     }
     fclose(f);
 }
@@ -155,20 +151,18 @@ HMODULE g_module = nullptr;
 bool readSettings() {
     static FILETIME last = {};
     static bool first = true;
-    char path[MAX_PATH];
-    snprintf(path, sizeof path, "%sFairProfile.ini", g_dir);
+    static const wchar_t kIni[] = L"FairProfile.ini";
     WIN32_FILE_ATTRIBUTE_DATA a;
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a)) {
+    if (!files::info(kIni, &a)) {
         if (!first) return false;
-        FILE* f = nullptr;
-        if (fopen_s(&f, path, "w") == 0 && f) {
+        if (FILE* f = files::open(kIni, L"w")) {
             fputs("; Fair Profile. You can change this while you play: save the file and it counts right away.\n"
                   "[FairProfile]\n"
                   "; ACAB: yes = killing cops doesn't count against your Criminal Profile either. no = it does, as in the game.\n"
                   "acab=no\n", f);
             fclose(f);
         }
-        if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a)) {
+        if (!files::info(kIni, &a)) {
             first = false;
             return false;
         }
@@ -176,17 +170,16 @@ bool readSettings() {
     if (!first && CompareFileTime(&a.ftLastWriteTime, &last) == 0) return false;
     first = false;
     last = a.ftLastWriteTime;
-    char v[16] = "";
-    GetPrivateProfileStringA("FairProfile", "acab", "no", v, sizeof v, path);
-    g_acab = v[0] == 'y' || v[0] == 'Y' || v[0] == '1' || v[0] == 't' || v[0] == 'T' || _strnicmp(v, "on", 2) == 0;
+    const std::wstring v = files::iniText(kIni, L"FairProfile", L"acab", L"no");
+    g_acab = !v.empty() && (wcschr(L"yY1tT", v[0]) || _wcsnicmp(v.c_str(), L"on", 2) == 0);
     return true;
 }
 
 // Written back when a menu's switch changes it (the comments in the file stay).
 void saveAcab() {
-    char path[MAX_PATH];
-    snprintf(path, sizeof path, "%sFairProfile.ini", g_dir);
-    if (!WritePrivateProfileStringA("FairProfile", "acab", g_acab ? "yes" : "no", path)) logf("couldn't save FairProfile.ini");
+    if (files::iniWrite(L"FairProfile.ini", L"FairProfile", L"acab", g_acab ? L"yes" : L"no")) return;
+    logf("couldn't save FairProfile.ini (error %lu)", GetLastError());
+    showNotification("Fair Profile: couldn't save the setting (read-only folder?). It counts until you close the game.");
 }
 
 // ---- Whole-tier drops ----------------------------------------------------------------------------------------------
@@ -212,6 +205,7 @@ struct Call {
 constexpr int kQueue = 512;
 Call g_queue[kQueue];
 volatile LONG g_head = 0, g_tail = 0, g_dropped = 0;
+bool g_off = false;        // unloaded, but a hook had to stay: everything goes straight to the game
 bool g_replaying = false;  // set while the plugin hands a held penalty back to the game
 
 uint8_t* g_base = nullptr;
@@ -221,7 +215,7 @@ using Fn = void(__fastcall*)(uint64_t, uint64_t, uint64_t, uint64_t);
 Fn g_original = nullptr;
 
 void __fastcall hooked(uint64_t rcx, uint64_t rdx, uint64_t r8, uint64_t r9) {
-    if (g_replaying) {  // our own hand-back: score it
+    if (g_replaying || g_off) {  // our own hand-back, or the plugin is on its way out: score it
         g_original(rcx, rdx, r8, r9);
         return;
     }
@@ -269,7 +263,7 @@ volatile LONG g_aHead = 0, g_aTail = 0;
 
 void __fastcall hooked2(uint64_t rcx, uint64_t rdx, float amount) {
     LONG h = g_aHead;
-    if (h - g_aTail < 64) {
+    if (!g_off && h - g_aTail < 64) {
         g_amounts[h % 64] = {(uint32_t)rcx, (uint32_t)rdx, amount};
         g_aHead = h + 1;
     }
@@ -329,15 +323,19 @@ uint8_t* findAmountPath(uint8_t* base) {
 }
 
 // Jumps from TARGET's first LEN bytes (no relative addresses in them) to HOOK; *ORIGINAL calls the function as it was.
+// False: nothing was changed.
 bool hookAt(uint8_t* target, size_t len, const void* hook, void** original, uint8_t* saved) {
     auto tramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!tramp) return false;
     memcpy(tramp, target, len);
     writeAbsJump(tramp + len, target + len);
+    DWORD old = 0;
+    if (!VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old)) {
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        return false;
+    }
     *original = tramp;
     memcpy(saved, target, len);
-    DWORD old = 0;
-    if (!VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old)) return false;
     writeAbsJump(target, hook);
     for (size_t i = 14; i < len; ++i) target[i] = 0x90;
     DWORD dummy = 0;
@@ -346,36 +344,34 @@ bool hookAt(uint8_t* target, size_t len, const void* hook, void** original, uint
     return true;
 }
 
-void unhookAt(uint8_t* target, size_t len, const uint8_t* saved) {
+// Puts the first bytes back, if our jump is still there. False: another mod has put its own over it since (putting ours
+// back would undo theirs, and theirs still leads here), or the page can't be written.
+bool unhookAt(uint8_t* target, size_t len, const void* hook, const uint8_t* saved) {
+    uint8_t ours[14];
+    writeAbsJump(ours, hook);
     DWORD old = 0;
-    if (target && VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old)) {
-        memcpy(target, saved, len);
-        DWORD dummy = 0;
-        VirtualProtect(target, len, old, &dummy);
-        FlushInstructionCache(GetCurrentProcess(), target, len);
-    }
+    if (memcmp(target, ours, sizeof ours) != 0 || !VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old)) return false;
+    memcpy(target, saved, len);
+    DWORD dummy = 0;
+    VirtualProtect(target, len, old, &dummy);
+    FlushInstructionCache(GetCurrentProcess(), target, len);
+    return true;
 }
 
+constexpr uint32_t kBuild = 1794606036;  // Xbox Series 1.0.2.1
+
 bool install() {
-    g_target = findBytes(g_base, kPrologue, sizeof kPrologue);
-    if (!g_target) return false;
-    g_target2 = findAmountPath(g_base);
-    if (g_target2 && !hookAt(g_target2, sizeof kPrologue2, reinterpret_cast<void*>(&hooked2),
-                             reinterpret_cast<void**>(&g_original2), g_saved2))
-        g_target2 = nullptr;
-    auto tramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-    if (!tramp) return false;
-    memcpy(tramp, g_target, 15);              // the 15 bytes we cover, unchanged (no relative addresses in them)
-    writeAbsJump(tramp + 15, g_target + 15);  // then on into the rest of the function
-    g_original = reinterpret_cast<Fn>(tramp);
-    memcpy(g_saved, g_target, 15);
-    DWORD old = 0;
-    if (!VirtualProtect(g_target, 15, PAGE_EXECUTE_READWRITE, &old)) return false;
-    writeAbsJump(g_target, reinterpret_cast<void*>(&hooked));
-    g_target[14] = 0x90;
-    DWORD dummy = 0;
-    VirtualProtect(g_target, 15, old, &dummy);
-    FlushInstructionCache(GetCurrentProcess(), g_target, 15);
+    uint8_t* score = findBytes(g_base, kPrologue, sizeof kPrologue);
+    if (!score) return false;
+    uint8_t* amount = findAmountPath(g_base);
+    // In the known build the two are 0x40 apart. In another one, that has to be so too, or it may be some other function.
+    if (getGameVersion() != kBuild && (!amount || amount - score != 0x40)) return false;
+    if (!hookAt(score, sizeof kPrologue, reinterpret_cast<void*>(&hooked), reinterpret_cast<void**>(&g_original), g_saved))
+        return false;
+    g_target = score;
+    if (amount && hookAt(amount, sizeof kPrologue2, reinterpret_cast<void*>(&hooked2),
+                         reinterpret_cast<void**>(&g_original2), g_saved2))
+        g_target2 = amount;
     return true;
 }
 
@@ -478,7 +474,7 @@ const char* judge(const Call& c, DWORD now, char* about, size_t cap) {
 }
 
 void uninstall() {
-    if (!g_target || !g_original) return;
+    if (!g_target) return;
     // Penalties still held get their decision first.
     while (g_tail != g_head) {
         Call c = g_queue[g_tail % kQueue];
@@ -486,9 +482,19 @@ void uninstall() {
         char about[300];
         if (c.held && !judge(c, GetTickCount(), about, sizeof about)) handBack(c);
     }
-    unhookAt(g_target, 15, g_saved);
-    if (g_target2) unhookAt(g_target2, sizeof kPrologue2, g_saved2);
-    logf("hooks taken out");
+    const bool out = unhookAt(g_target, sizeof kPrologue, reinterpret_cast<void*>(&hooked), g_saved);
+    const bool out2 = !g_target2 || unhookAt(g_target2, sizeof kPrologue2, reinterpret_cast<void*>(&hooked2), g_saved2);
+    if (out && out2) {
+        logf("hooks taken out");
+    } else {
+        // Something still jumps here: this copy stays in memory, passing everything on, until the game is closed.
+        g_off = true;
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                           reinterpret_cast<LPCWSTR>(&hooked), &self);
+        scriptUnregister(g_module);
+        logf("another mod changed the same function since: restart the game to use Fair Profile again");
+    }
     // The trampoline stays allocated: a call already inside it must be able to finish.
 }
 
@@ -496,8 +502,8 @@ float scoreOf(uint32_t character) { return vh::invoke<float>(0xDBC5FD94E329B1B7u
 
 void scriptMain() {
     loadEvents();
-    logf("0.5.1 loaded (ViceHook %06X, game %u): %d events (%s)", getHookVersion(), getGameVersion(), g_eventCount,
-         g_eventsFromFile ? "from FairProfileEvents.txt" : "built in");
+    logf("0.5.2 loaded (ViceHook %06X, game %u): %d events (%d from FairProfileEvents.txt)", getHookVersion(), getGameVersion(),
+         g_eventCount, g_eventsFromFile);
     if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll"))
         g_worldGetAll = reinterpret_cast<WorldGetAll>(GetProcAddress(vh, "worldGetAll"));
     readSettings();
@@ -519,8 +525,8 @@ void scriptMain() {
     }
     logf("hooked the scoring function at game+%llX%s", (unsigned long long)(g_target - g_base),
          g_target2 ? ", and the amount path too" : " (the amount path wasn't found)");
-    showNotification(g_acab ? "Fair Profile 0.5.1: non-lethal hits, bikers and cops don't count against your profile"
-                            : "Fair Profile 0.5.1: non-lethal hits and bikers don't count against your profile");
+    showNotification(g_acab ? "Fair Profile 0.5.2: non-lethal hits, bikers and cops don't count against your profile"
+                            : "Fair Profile 0.5.2: non-lethal hits and bikers don't count against your profile");
 
     logf("ViceMenu page: %s", menuSwitchAdd(g_module) ? "added" : "this ViceHook has no menu pages");
     float lastJ = scoreOf(kJason), lastL = scoreOf(kLucia);
@@ -585,7 +591,7 @@ void scriptMain() {
 }  // namespace
 
 // ---- The switch in ViceMenu and Kerosene ----------------------------------------------------------------------------
-const MenuSwitch kMenuSwitch = {"io.github.darthpotato.fairprofile", "Fair Profile", "0.5.1", "ACAB",
+const MenuSwitch kMenuSwitch = {"io.github.darthpotato.fairprofile", "Fair Profile", "0.5.2", "ACAB",
                                 "On: killing cops doesn't count against your Criminal Profile."};
 bool menuSwitchGet() {
     readSettings();
@@ -601,15 +607,7 @@ void menuSwitchSet(bool on) {
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_module = module;
-        char path[MAX_PATH];
-        DWORD n = GetModuleFileNameA(module, path, MAX_PATH);
-        if (n && n < MAX_PATH) {
-            if (char* slash = strrchr(path, '\\')) {
-                *(slash + 1) = 0;
-                strncpy_s(g_dir, path, _TRUNCATE);
-                snprintf(g_logPath, sizeof g_logPath, "%sFairProfile.log", g_dir);
-            }
-        }
+        files::init(module);
         unloadHandlerRegister(module, uninstall);
         scriptRegister(module, scriptMain);
     } else if (reason == DLL_PROCESS_DETACH) {
