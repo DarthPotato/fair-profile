@@ -1,4 +1,4 @@
-// Fair Profile 0.5: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
+// Fair Profile 0.5.1: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
 //
 // Rules:
 //   1. Non-lethal is fine: a penalty whose victim is still alive (knocked out, hit, shot but not killed) doesn't count.
@@ -6,7 +6,8 @@
 //   2. Bikers are exempt: no penalty for hitting or running over someone who was riding a bicycle, e-bike, scooter,
 //      mobility scooter or motorcycle (within the last 2 minutes), even if it kills them.
 //   3. ACAB (FairProfile.ini, off unless you turn it on): no penalty for killing cops, anyone in the game's COP group.
-//   Rewards, zero-weight events and the game's own tier steps always go through unchanged.
+//   4. The game's whole-tier drops only count if a penalty counted in the last 5 minutes.
+//   Rewards and other zero-weight events always go through unchanged.
 //
 // How: every change to Jason's or Lucia's profile goes through one function, at 0x14451CE00 (ECX character key, EDX
 // event, R8 pointer to the victim's 16-byte entity), reached from native 0x708516B9C4A33070 (character, event,
@@ -25,6 +26,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+
+#include "menu_switch.h"
 
 namespace {
 
@@ -146,6 +149,7 @@ Memory<256> g_cops;
 
 // ---- Settings (FairProfile.ini, read again whenever it's saved) ------------------------------------------------------------
 bool g_acab = false;
+HMODULE g_module = nullptr;
 
 // True when the file was new or changed.
 bool readSettings() {
@@ -178,6 +182,23 @@ bool readSettings() {
     return true;
 }
 
+// Written back when a menu's switch changes it (the comments in the file stay).
+void saveAcab() {
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%sFairProfile.ini", g_dir);
+    if (!WritePrivateProfileStringA("FairProfile", "acab", g_acab ? "yes" : "no", path)) logf("couldn't save FairProfile.ini");
+}
+
+// ---- Whole-tier drops ----------------------------------------------------------------------------------------------
+// Four events have no weight but take the profile down a whole tier at once (1.25 -> -25, seen 5 s after a non-lethal hit
+// with nobody killed). They count only when something else did lately; without this, non-lethal wasn't free after all.
+bool tierDrop(uint32_t event) {
+    return event == 0x6D9937B9u || event == 0x2EA3ED76u || event == 0x414F429Cu || event == 0xA884AB67u;
+}
+constexpr DWORD kLatelyMs = 5 * 60 * 1000;
+DWORD g_counted[2] = {};  // when a penalty last counted: Jason, Lucia (0: not since the start)
+DWORD& countedAt(uint32_t character) { return g_counted[character == (uint32_t)kLucia]; }
+
 // ---- The hook ------------------------------------------------------------------------------------------------------
 // Calls are queued here (the hook runs inside the game's native call, where calling natives ourselves isn't safe) and
 // dealt with from the plugin's own script fiber. Both run on the game's script thread, never at the same time.
@@ -205,7 +226,7 @@ void __fastcall hooked(uint64_t rcx, uint64_t rdx, uint64_t r8, uint64_t r9) {
         return;
     }
     const EventInfo* e = eventInfo((uint32_t)rdx);
-    bool penalty = e && e->weight < 0.0f;
+    bool penalty = (e && e->weight < 0.0f) || tierDrop((uint32_t)rdx);
     LONG h = g_head;
     if (h - g_tail < kQueue) {
         Call& c = g_queue[h % kQueue];
@@ -447,6 +468,15 @@ const char* exemption(const Call& c, DWORD now, char* about, size_t cap) {
     return nullptr;
 }
 
+// The same for every held call; remembers what counted.
+const char* judge(const Call& c, DWORD now, char* about, size_t cap) {
+    const char* why = exemption(c, now, about, cap);
+    DWORD& at = countedAt(c.character);
+    if (tierDrop(c.event)) return why ? why : at && now - at < kLatelyMs ? nullptr : "a whole tier, but nothing counted lately";
+    if (!why) at = now ? now : 1;
+    return why;
+}
+
 void uninstall() {
     if (!g_target || !g_original) return;
     // Penalties still held get their decision first.
@@ -454,7 +484,7 @@ void uninstall() {
         Call c = g_queue[g_tail % kQueue];
         g_tail = g_tail + 1;
         char about[300];
-        if (c.held && !exemption(c, GetTickCount(), about, sizeof about)) handBack(c);
+        if (c.held && !judge(c, GetTickCount(), about, sizeof about)) handBack(c);
     }
     unhookAt(g_target, 15, g_saved);
     if (g_target2) unhookAt(g_target2, sizeof kPrologue2, g_saved2);
@@ -466,7 +496,7 @@ float scoreOf(uint32_t character) { return vh::invoke<float>(0xDBC5FD94E329B1B7u
 
 void scriptMain() {
     loadEvents();
-    logf("0.5 loaded (ViceHook %06X, game %u): %d events (%s)", getHookVersion(), getGameVersion(), g_eventCount,
+    logf("0.5.1 loaded (ViceHook %06X, game %u): %d events (%s)", getHookVersion(), getGameVersion(), g_eventCount,
          g_eventsFromFile ? "from FairProfileEvents.txt" : "built in");
     if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll"))
         g_worldGetAll = reinterpret_cast<WorldGetAll>(GetProcAddress(vh, "worldGetAll"));
@@ -489,9 +519,10 @@ void scriptMain() {
     }
     logf("hooked the scoring function at game+%llX%s", (unsigned long long)(g_target - g_base),
          g_target2 ? ", and the amount path too" : " (the amount path wasn't found)");
-    showNotification(g_acab ? "Fair Profile 0.5: non-lethal hits, bikers and cops don't count against your profile"
-                            : "Fair Profile 0.5: non-lethal hits and bikers don't count against your profile");
+    showNotification(g_acab ? "Fair Profile 0.5.1: non-lethal hits, bikers and cops don't count against your profile"
+                            : "Fair Profile 0.5.1: non-lethal hits and bikers don't count against your profile");
 
+    logf("ViceMenu page: %s", menuSwitchAdd(g_module) ? "added" : "this ViceHook has no menu pages");
     float lastJ = scoreOf(kJason), lastL = scoreOf(kLucia);
     logf("scores now: Jason %.2f, Lucia %.2f", lastJ, lastL);
     LONG dropped = 0;
@@ -505,7 +536,7 @@ void scriptMain() {
             char about[300] = "";
             const char* why = nullptr;
             if (c.held) {
-                why = exemption(c, now, about, sizeof about);
+                why = judge(c, now, about, sizeof about);
                 if (!why) handBack(c);
             } else if (c.hasVictim && ENTITY::DOES_ENTITY_EXIST(c.victim) && ENTITY::IS_ENTITY_A_PED(c.victim) &&
                        ridingNow(c.victim)) {
@@ -539,6 +570,7 @@ void scriptMain() {
             if (readSettings() && g_acab != was) {
                 logf("ACAB is %s now", g_acab ? "on" : "off");
                 showNotification(g_acab ? "Fair Profile: ACAB on. Killing cops doesn't count." : "Fair Profile: ACAB off. Killing cops counts again.");
+                menuSwitchSync();
             }
         }
         float j = scoreOf(kJason), l = scoreOf(kLucia);
@@ -552,8 +584,23 @@ void scriptMain() {
 
 }  // namespace
 
+// ---- The switch in ViceMenu and Kerosene ----------------------------------------------------------------------------
+const MenuSwitch kMenuSwitch = {"io.github.darthpotato.fairprofile", "Fair Profile", "0.5.1", "ACAB",
+                                "On: killing cops doesn't count against your Criminal Profile."};
+bool menuSwitchGet() {
+    readSettings();
+    return g_acab;
+}
+void menuSwitchSet(bool on) {
+    g_acab = on;
+    saveAcab();
+    readSettings();  // our own save isn't news
+    logf("ACAB is %s now (menu)", g_acab ? "on" : "off");
+}
+
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
+        g_module = module;
         char path[MAX_PATH];
         DWORD n = GetModuleFileNameA(module, path, MAX_PATH);
         if (n && n < MAX_PATH) {

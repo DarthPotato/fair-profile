@@ -8,11 +8,14 @@ fairer:
 - **Bikers are exempt.** No penalty for hitting or running over someone who was riding a bicycle, e-bike, scooter,
   mobility scooter or motorcycle, even if it kills them.
 - **ACAB (off unless you turn it on).** Killing cops costs nothing either.
+- **No sudden whole-tier drops for nothing.** The game can also take you down a whole tier at once. That only counts if a
+  penalty counted in the last 5 minutes.
 - Everything else is unchanged, and rewards always go through.
 
-**Version 0.5.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
+**Version 0.5.1.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
 when the biker was thrown off first; other kills still count; every logged event changes the score by exactly its weight. With
-ACAB on, killing a patrol cop costs nothing; with it off, the usual points. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
+ACAB on, killing a patrol cop costs nothing; with it off, the usual points. The menu switch and the whole-tier rule are new in
+0.5.1; the whole-tier rule hasn't come up in a test yet. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
 forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 
 ## Install
@@ -20,7 +23,7 @@ forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 You need [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.10.1 or newer (or VISE). Kerosene and ViceMenu installs already
 have ViceHook. Close the game first.
 
-**Easiest:** download [`fair-profile-0.5.0.zip`](https://github.com/DarthPotato/fair-profile/releases/latest) and drop it, still zipped, onto
+**Easiest:** download [`fair-profile-0.5.1.zip`](https://github.com/DarthPotato/fair-profile/releases/latest) and drop it, still zipped, onto
 `install.bat` in the ViceHook folder you unzipped (ViceHook 0.30 or newer).
 
 **By hand, one file:** open the zip and copy `asi\FairProfile.asi` into
@@ -32,7 +35,9 @@ have ViceHook. Close the game first.
 
 ## The ACAB setting
 
-`FairProfile.ini` appears next to the plugin the first time you play. Change `acab=no` to `acab=yes` and save the file: it
+Switch it in game: **ViceMenu > Plugins > Fair Profile** or **Kerosene > Addons > Fair Profile**. It's remembered.
+
+Without a menu: `FairProfile.ini` appears next to the plugin the first time you play. Change `acab=no` to `acab=yes` and save the file: it
 counts right away, also while you play. `no` is the default and leaves cops as the game has them. It covers everyone in the
 game's police group; undercover or story cops outside that group count as usual.
 
@@ -57,5 +62,5 @@ ViceHook SDK in `sdk\`. `tools\events_to_inc.py` turns `FairProfileEvents.txt` i
 ## License
 
 MIT (LICENSE). The ViceHook SDK in `sdk\` is MIT (`sdk/LICENSE-ViceHook`); its `natives.h` is adapted from the GTA VI
-NativeDB (CC BY 4.0), see `sdk/NOTICE-ViceHook.md`. `FairProfileEvents.txt` and `src/events.inc` hold event ids and
+NativeDB (CC BY 4.0), see `sdk/NOTICE-ViceHook.md`. Kerosene's addon header in `sdk\kerosene` is MIT (`sdk/kerosene/LICENSE`). `FairProfileEvents.txt` and `src/events.inc` hold event ids and
 weights read from the game's tuning file.
