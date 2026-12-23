@@ -17,8 +17,8 @@ fairer:
 
 **Version 0.5.2.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
 when the biker was thrown off first; other kills still count; every logged event changes the score by exactly its weight. With
-ACAB on, killing a patrol cop costs nothing; with it off, the usual points. The menu switch and the whole-tier rule are new in
-0.5.1; the whole-tier rule hasn't come up in a test yet. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
+ACAB on, killing a patrol cop costs nothing; with it off, the usual points. The three switches: in four mixes, with people alive, on
+the phone and dead, cops, and someone on an e-bike, every decision was right. The whole-tier rule hasn't come up in a test yet. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
 forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 
 ## Install
