@@ -19,7 +19,7 @@
 //
 // FairProfile.log, next to this .asi: every event with its weight, the victim, and what was decided; each score
 // change. A plugin reload (Insert) takes the hook out. Riders and cops nearby are remembered from before a hit
-// (every ped from ViceHook 0.14's worldGetAll, or, where that can't, from the game's own search around the player).
+// (from the game's own search around the player, a few peds in each frame).
 #include "natives.h"
 
 #include <intrin.h>
@@ -39,11 +39,12 @@ void logf(const char* fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
-    if (FILE* f = files::open(L"FairProfile.log", L"a")) {
+    static FILE* f = files::open(L"FairProfile.log", L"a");  // stays open: opening it takes longer than writing to it
+    if (f) {
         SYSTEMTIME t;
         GetLocalTime(&t);
         fprintf(f, "%02d:%02d:%02d.%03d  %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
-        fclose(f);
+        fflush(f);
     }
     char tagged[800];
     snprintf(tagged, sizeof tagged, "[FairProfile] %s", line);
@@ -135,32 +136,50 @@ struct Memory {
         seen[next] = {ped, now};
         next = (next + 1) % N;
     }
-    bool has(Entity ped, DWORD now) const {
+    bool has(Entity ped, DWORD now, DWORD within = kMemoryMs) const {
         for (const Seen& s : seen)
-            if (s.ped == ped && now - s.when <= kMemoryMs) return true;
+            if (s.ped == ped && now - s.when <= within) return true;
         return false;
     }
 };
 Memory<256> g_riders;
 Memory<256> g_cops;
+Memory<256> g_callers;  // on the phone lately
 
 // ---- Settings (FairProfile.ini, read again whenever it's saved) ------------------------------------------------------------
-bool g_acab = false;
+struct Setting {
+    const wchar_t* key;
+    const char* name;
+    bool on;
+};
+enum { kAcab, kSnitchesOnly, kBikersFree, kSettings };
+Setting g_settings[kSettings] = {
+    {L"acab", "ACAB", false},
+    {L"snitches_only", "Snitches only", false},
+    {L"bikers_free", "Bikers are free", true},
+};
+bool on(int setting) { return g_settings[setting].on; }
+const wchar_t kIni[] = L"FairProfile.ini", kSection[] = L"FairProfile";
 HMODULE g_module = nullptr;
 
-// True when the file was new or changed.
+// True when the file was new or changed. A line that isn't there leaves its setting as it is.
 bool readSettings() {
     static FILETIME last = {};
     static bool first = true;
-    static const wchar_t kIni[] = L"FairProfile.ini";
     WIN32_FILE_ATTRIBUTE_DATA a;
     if (!files::info(kIni, &a)) {
         if (!first) return false;
         if (FILE* f = files::open(kIni, L"w")) {
-            fputs("; Fair Profile. You can change this while you play: save the file and it counts right away.\n"
+            fputs("; Fair Profile. You can change this while you play: save the file and it counts within a few seconds.\n"
+                  "; All of these are also switches in ViceMenu (Plugins) and Kerosene (Addons).\n"
                   "[FairProfile]\n"
                   "; ACAB: yes = killing cops doesn't count against your Criminal Profile either. no = it does, as in the game.\n"
-                  "acab=no\n", f);
+                  "acab=no\n"
+                  "; Snitches only: no = nobody who survives counts against you. yes = only people on the phone are free,\n"
+                  "; hurting or knocking out anyone else counts, as in the game.\n"
+                  "snitches_only=no\n"
+                  "; Bikers are free: yes = hitting someone on a bicycle, scooter or motorcycle never counts. no = it does, as in the game.\n"
+                  "bikers_free=yes\n", f);
             fclose(f);
         }
         if (!files::info(kIni, &a)) {
@@ -171,14 +190,24 @@ bool readSettings() {
     if (!first && CompareFileTime(&a.ftLastWriteTime, &last) == 0) return false;
     first = false;
     last = a.ftLastWriteTime;
-    const std::wstring v = files::iniText(kIni, L"FairProfile", L"acab", L"no");
-    g_acab = !v.empty() && (wcschr(L"yY1tT", v[0]) || _wcsnicmp(v.c_str(), L"on", 2) == 0);
+    for (Setting& g : g_settings) {
+        const std::wstring v = files::iniText(kIni, kSection, g.key, L"");
+        if (!v.empty()) g.on = wcschr(L"yY1tT", v[0]) || _wcsnicmp(v.c_str(), L"on", 2) == 0;
+    }
     return true;
 }
 
+// What doesn't count now, for the player and the log.
+std::string rules() {
+    std::string t = on(kSnitchesOnly) ? "non-lethal hits on snitches" : "non-lethal hits";
+    if (on(kBikersFree)) t += on(kAcab) ? ", bikers" : " and bikers";
+    if (on(kAcab)) t += " and cops";
+    return t + " don't count";
+}
+
 // Written back when a menu's switch changes it (the comments in the file stay).
-void saveAcab() {
-    if (files::iniWrite(L"FairProfile.ini", L"FairProfile", L"acab", g_acab ? L"yes" : L"no")) return;
+void saveSetting(const Setting& g) {
+    if (files::iniWrite(kIni, kSection, g.key, g.on ? L"yes" : L"no")) return;
     logf("couldn't save FairProfile.ini (error %lu)", GetLastError());
     showNotification("Fair Profile: couldn't save the setting (read-only folder?). It counts until you close the game.");
 }
@@ -402,6 +431,14 @@ bool install() {
     return true;
 }
 
+bool installGuarded() {
+    __try {
+        return install();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void handBack(const Call& c) {
     g_replaying = true;
     vh::invoke<void>(kSubmitNative, (int)c.character, (int)c.event, c.victim);
@@ -411,55 +448,109 @@ void handBack(const Call& c) {
 // ---- Looking at victims and riders (from the fiber) ----------------------------------------------------------------------
 uint64_t modelKey(Entity e) { return vh::invoke<uint64_t>(0x6DEF2C9A2589560Cull, e); }  // GET_ENTITY_MODEL, all 64 bits
 
+// Whether a vehicle is one of the rider models never changes: asked once for each.
+bool riderVehicle(Entity veh, Entity ped) {
+    struct Known { Entity veh; bool rider; };
+    static Known known[256] = {};
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < sizeof veh; ++i) h = (h ^ reinterpret_cast<const uint8_t*>(&veh)[i]) * 16777619u;
+    Known& k = known[(h ^ h >> 16) % 256];
+    if (!(k.veh == veh)) {
+        if (!ENTITY::DOES_ENTITY_EXIST(veh)) return false;
+        const bool rider = isRiderModel(modelKey(veh)) || PED::IS_PED_ON_ANY_BIKE(ped);
+        if (!rider && !PED::IS_PED_SITTING_IN_VEHICLE(ped, veh)) return false;  // still getting on: ask again next time
+        k = {veh, rider};
+    }
+    return k.rider;
+}
+
 bool ridingNow(Entity ped) {
     if (PED::IS_PED_ON_ANY_BIKE(ped)) return true;
     Entity veh = PED::GET_VEHICLE_PED_IS_USING(ped, FALSE);
-    return veh.valid() && ENTITY::DOES_ENTITY_EXIST(veh) && isRiderModel(modelKey(veh));
+    return veh.valid() && riderVehicle(veh, ped);
 }
 
 constexpr uint32_t kCopGroup = 0xA49E591C;  // joaat("COP"): police and SWAT are created in it (Kerosene's research)
+bool onPhone(Entity ped) {
+    return PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(ped, TRUE) || PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(ped, FALSE);
+}
 bool isCop(Entity ped) { return (uint32_t)PED::GET_PED_RELATIONSHIP_GROUP_HASH(ped) == kCopGroup; }
 
-// Every ped nearby. ViceHook 0.14+ lists them; under VISE its worldGetAll is there but only returns -1, so there (and with
-// an older ViceHook) the game's own search is used: everything of a kind around a point, into an itemset.
-using WorldGetAll = int (*)(int, Entity*, int);
-WorldGetAll g_worldGetAll = nullptr;
-Entity g_peds[1024];
+// Watching the peds nearby, a few in each frame, with the game's own search: everything of a kind around a point, into an
+// itemset, read bit by bit. Not ViceHook's worldGetAll: each call copies the game's whole ped storage, which took
+// milliseconds, and calling it four times a second (0.5.1 and older) made the game stutter.
+int g_set = 0;                    // the itemset being read
+int g_watchCount = 0, g_watchNext = 0;
+constexpr DWORD kListMs = 1000;   // a new list this long after the last one, once that's done
+constexpr double kBudgetMs = 0.1; // looking at people stops for this frame after this long: how long one native takes differs
+                                  // a lot from one start of the game to the next (3 to 25 us under ViceHook 0.31)
+constexpr int kPerFrame = 6;      // and never more people than this in one frame
+constexpr DWORD kFreshMs = 30000; // a rider or cop seen this lately isn't looked at again
 
-int listPeds() {
-    if (g_worldGetAll) {
-        int n = g_worldGetAll(VH_WORLD_PEDS, g_peds, 1024);
-        if (n >= 0) return n > 1024 ? 1024 : n;
-        g_worldGetAll = nullptr;
-        logf("this ViceHook can't list the peds: using the game's own search");
-    }
-    Ped me = PLAYER::PLAYER_PED_ID();
-    if (!me.valid() || !ENTITY::DOES_ENTITY_EXIST(me)) return 0;
-    int set = ITEMSET::CREATE_ITEMSET(TRUE);
-    if (!ITEMSET::IS_ITEMSET_VALID(set)) return 0;
-    vh::invoke<int>(0xF9ACE1E1A64A83B4ull, ENTITY::GET_ENTITY_COORDS(me, TRUE), 150.0f, set, 1);  // _GET_ENTITIES_NEAR_POINT, 1: peds
-    int size = ITEMSET::GET_ITEMSET_SIZE(set), n = 0;
-    for (int i = 0; i < size && n < 1024; ++i) {
-        int item = ITEMSET::GET_INDEXED_ITEM_IN_ITEMSET(i, set);
-        if (!item) continue;
-        Entity e = vh::invoke<Entity>(0xBF98232BC004EAACull, item);  // _GET_PED_FROM_INDEXED_ITEM
-        if (e.valid()) g_peds[n++] = e;
-    }
-    ITEMSET::DESTROY_ITEMSET(set);
-    return n;
+double msSince(LARGE_INTEGER from) {
+    static const double perMs = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart / 1000.0; }();
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (t.QuadPart - from.QuadPart) / perMs;
 }
 
-void scanPeds(DWORD now) {
+// ridingNow for the watcher: one native for most people. Whether a vehicle is a bike never changes, so that's asked once.
+bool ridingCheap(Entity ped) {
+    Entity veh = PED::GET_VEHICLE_PED_IS_USING(ped, FALSE);
+    return veh.valid() && riderVehicle(veh, ped);
+}
+
+void dropSet() {
+    if (g_set) ITEMSET::DESTROY_ITEMSET(g_set);
+    g_set = 0;
+    g_watchCount = g_watchNext = 0;
+}
+
+void startList() {
+    dropSet();
+    Ped me = PLAYER::PLAYER_PED_ID();
+    if (!me.valid() || !ENTITY::DOES_ENTITY_EXIST(me)) return;
+    int set = ITEMSET::CREATE_ITEMSET(TRUE);
+    if (!ITEMSET::IS_ITEMSET_VALID(set)) return;
+    vh::invoke<int>(0xF9ACE1E1A64A83B4ull, ENTITY::GET_ENTITY_COORDS(me, TRUE), 150.0f, set, 1);  // _GET_ENTITIES_NEAR_POINT, 1: peds
+    g_set = set;
+    g_watchCount = ITEMSET::GET_ITEMSET_SIZE(set);
+}
+
+Entity watchedPed(int i) {
+    int item = ITEMSET::GET_INDEXED_ITEM_IN_ITEMSET(i, g_set);
+    return item ? vh::invoke<Entity>(0xBF98232BC004EAACull, item) : Entity{};  // _GET_PED_FROM_INDEXED_ITEM
+}
+
+void watchPeds(DWORD now) {
+    static DWORD listed = 0;
+    static int riders = 0, cops = 0;
     static bool said = false;
-    int n = listPeds(), riders = 0, cops = 0;
-    for (int i = 0; i < n; ++i) {
-        if (!g_peds[i].valid() || !ENTITY::DOES_ENTITY_EXIST(g_peds[i])) continue;
-        if (ridingNow(g_peds[i])) g_riders.remember(g_peds[i], now), ++riders;
-        if (isCop(g_peds[i])) g_cops.remember(g_peds[i], now), ++cops;
+    if (g_watchNext >= g_watchCount) {
+        if (g_watchCount > 1 && !said) {
+            said = true;
+            logf("watching the peds nearby: %d now, %d riding, %d cops%s", g_watchCount, riders, cops, on(kAcab) ? "" : " (only looked for with ACAB on)");
+        }
+        dropSet();
+        if (listed && now - listed < kListMs) return;
+        listed = now ? now : 1;
+        riders = cops = 0;
+        startList();
+        return;  // that's this frame's work
     }
-    if (!said && n > 1) {
-        said = true;
-        logf("watching the peds nearby: %d now, %d riding, %d cops", n, riders, cops);
+    LARGE_INTEGER began;
+    QueryPerformanceCounter(&began);
+    for (int i = 0; i < kPerFrame && g_watchNext < g_watchCount && (!i || msSince(began) < kBudgetMs); ++i) {
+        Entity ped = watchedPed(g_watchNext++);
+        if (!ped.valid() || !ENTITY::DOES_ENTITY_EXIST(ped)) continue;
+        if (on(kBikersFree)) {
+            if (g_riders.has(ped, now, kFreshMs)) ++riders;
+            else if (ridingCheap(ped)) g_riders.remember(ped, now), ++riders;
+        }
+        if (on(kSnitchesOnly) && onPhone(ped)) g_callers.remember(ped, now);
+        if (!on(kAcab)) continue;  // a victim is asked itself; this is only for cops that are gone by then
+        if (g_cops.has(ped, now, kFreshMs)) ++cops;
+        else if (isCop(ped)) g_cops.remember(ped, now), ++cops;
     }
 }
 
@@ -473,7 +564,7 @@ const char* exemption(const Call& c, DWORD now, char* about, size_t cap) {
     if (!ENTITY::DOES_ENTITY_EXIST(v) || !ENTITY::IS_ENTITY_A_PED(v)) {
         bool rider = g_riders.has(v, now), cop = g_cops.has(v, now);
         snprintf(about, cap, "victim gone or not a ped%s%s", rider ? " was-riding" : "", cop ? " cop" : "");
-        return rider ? "a biker" : g_acab && cop ? "a cop" : nullptr;
+        return rider && on(kBikersFree) ? "a biker" : on(kAcab) && cop ? "a cop" : nullptr;
     }
     bool riding = ridingNow(v);
     if (riding) g_riders.remember(v, now);
@@ -482,12 +573,14 @@ const char* exemption(const Call& c, DWORD now, char* about, size_t cap) {
     int health = ENTITY::GET_ENTITY_HEALTH(v);
     bool dead = PED::IS_PED_DEAD_OR_DYING(v, TRUE) != 0 || health <= 0;
     bool ko = PED::WAS_PED_KNOCKED_OUT(v) != 0;
-    bool phone = PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(v, TRUE) != 0 || PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(v, FALSE) != 0;
+    bool phone = onPhone(v), caller = phone || g_callers.has(v, now);
+    if (phone) g_callers.remember(v, now);  // hit more than once: still a snitch
     snprintf(about, cap, "victim %016llX health %d%s%s%s%s%s", (unsigned long long)modelKey(v), health, dead ? " dead" : "",
-             ko ? " knocked-out" : "", phone ? " on-phone" : "", rider ? (riding ? " riding" : " was-riding") : "", cop ? " cop" : "");
-    if (rider) return "a biker";
-    if (!dead) return "non-lethal";
-    if (g_acab && cop) return "a cop";
+             ko ? " knocked-out" : "", phone ? " on-phone" : caller ? " was-on-phone" : "", rider ? (riding ? " riding" : " was-riding") : "", cop ? " cop" : "");
+    if (rider && on(kBikersFree)) return "a biker";
+    if (!dead && !on(kSnitchesOnly)) return "non-lethal";
+    if (!dead && caller) return "non-lethal, a snitch";
+    if (on(kAcab) && cop) return "a cop";
     return nullptr;
 }
 
@@ -501,6 +594,7 @@ const char* judge(const Call& c, DWORD now, char* about, size_t cap) {
 }
 
 void uninstall() {
+    dropSet();
     if (!g_target) return;
     // Penalties still held get their decision first.
     while (g_tail != g_head) {
@@ -527,23 +621,42 @@ void uninstall() {
 
 float scoreOf(uint32_t character) { return vh::invoke<float>(0xDBC5FD94E329B1B7ull, (int)character); }  // Kerosene's notes
 
+// build.bat measure: what a frame of this costs, into the log every 10 s.
+#ifdef MEASURE
+LARGE_INTEGER g_frameStart;
+double g_costSum = 0, g_costMost = 0;
+int g_costFrames = 0;
+DWORD g_costSince = 0;
+void measureEnd() {
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    const double ms = (t.QuadPart - g_frameStart.QuadPart) * 1000.0 / f.QuadPart;
+    g_costSum += ms;
+    ++g_costFrames;
+    if (ms > g_costMost) g_costMost = ms;
+    if (!g_costSince) g_costSince = GetTickCount();
+    if (GetTickCount() - g_costSince < 10000) return;
+    logf("COST: %.4f ms a frame, most %.3f ms, %d frames, %d peds", g_costSum / g_costFrames, g_costMost, g_costFrames, g_watchCount);
+    g_costSum = g_costMost = 0;
+    g_costFrames = 0;
+    g_costSince = GetTickCount();
+}
+#define MEASURE_BEGIN() QueryPerformanceCounter(&g_frameStart)
+#define MEASURE_END() measureEnd()
+#else
+#define MEASURE_BEGIN() ((void)0)
+#define MEASURE_END() ((void)0)
+#endif
+
 void scriptMain() {
     loadEvents();
     logf("0.5.2 loaded (ViceHook %06X, game %u): %d events (%d from FairProfileEvents.txt)", getHookVersion(), getGameVersion(),
          g_eventCount, g_eventsFromFile);
-    if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll"))
-        g_worldGetAll = reinterpret_cast<WorldGetAll>(GetProcAddress(vh, "worldGetAll"));
     readSettings();
-    logf("ACAB is %s (FairProfile.ini)", g_acab ? "on" : "off");
+    logf("%s (FairProfile.ini)", rules().c_str());
     g_base = static_cast<uint8_t*>(getGameBase());
-    bool ok = false;
-    if (g_eventCount > 0) {
-        __try {
-            ok = g_base && install();
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            ok = false;
-        }
-    }
+    const bool ok = g_eventCount > 0 && g_base && installGuarded();
     if (!ok) {
         logf(g_eventCount ? "couldn't find the scoring function (not build 1.0.2.1?): nothing hooked"
                           : "no events: nothing hooked");
@@ -552,15 +665,16 @@ void scriptMain() {
     }
     logf("hooked the scoring function at game+%llX%s", (unsigned long long)(g_target - g_base),
          g_target2 ? ", and the amount path too" : " (the amount path wasn't found)");
-    showNotification(g_acab ? "Fair Profile 0.5.2: non-lethal hits, bikers and cops don't count against your profile"
-                            : "Fair Profile 0.5.2: non-lethal hits and bikers don't count against your profile");
+    showNotification(("Fair Profile 0.5.2: " + rules() + " against your profile").c_str());
 
     logf("ViceMenu page: %s", menuSwitchAdd(g_module) ? "added" : "this ViceHook has no menu pages");
     float lastJ = scoreOf(kJason), lastL = scoreOf(kLucia);
     logf("scores now: Jason %.2f, Lucia %.2f", lastJ, lastL);
     LONG dropped = 0;
-    DWORD lastScan = 0, lastIni = GetTickCount(), lastEvent = 0;
+    bool wasFront = true, checkIni = false;
+    DWORD lastIni = GetTickCount(), lastLook = lastIni, lastEvent = 0, lastScores = GetTickCount();
     for (;;) {
+        MEASURE_BEGIN();
         DWORD now = GetTickCount();
         while (g_tail != g_head) {
             Call c = g_queue[g_tail % kQueue];
@@ -596,19 +710,32 @@ void scriptMain() {
             logf("%ld calls passed on without a look (queue full)", g_dropped - dropped);
             dropped = g_dropped;
         }
-        if (now - lastScan >= 250) {
-            lastScan = now;
-            scanPeds(now);
+        watchPeds(now);
+        // The settings file: each second while another window is in front (someone may be editing it) and right after that,
+        // else every 10 s. Asking Windows about a file takes longer than all the rest here.
+        if (now - lastLook >= 1000) {
+            lastLook = now;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+            const bool front = pid == GetCurrentProcessId();
+            if (!front || !wasFront || now - lastIni >= 10000) lastIni = now, checkIni = true;
+            wasFront = front;
         }
-        if (now - lastIni >= 1000) {
-            lastIni = now;
-            bool was = g_acab;
-            if (readSettings() && g_acab != was) {
-                logf("ACAB is %s now", g_acab ? "on" : "off");
-                showNotification(g_acab ? "Fair Profile: ACAB on. Killing cops doesn't count." : "Fair Profile: ACAB off. Killing cops counts again.");
+        if (checkIni) {
+            checkIni = false;
+            const std::string was = rules();
+            if (readSettings() && rules() != was) {
+                logf("now: %s", rules().c_str());
+                showNotification(("Fair Profile: " + rules() + ".").c_str());
                 menuSwitchSync();
             }
         }
+        if (now - lastScores < 1000 && !(lastEvent && now - lastEvent < 1000)) {  // only something to log
+            MEASURE_END();
+            WAIT(0);
+            continue;
+        }
+        lastScores = now;
         float j = scoreOf(kJason), l = scoreOf(kLucia);
         if (j != lastJ) logf("score Jason %.2f -> %.2f (%+.2f)", lastJ, j, j - lastJ);
         if (l != lastL) logf("score Lucia %.2f -> %.2f (%+.2f)", lastL, l, l - lastL);
@@ -618,25 +745,38 @@ void scriptMain() {
         }
         lastJ = j;
         lastL = l;
+        MEASURE_END();
         WAIT(0);
     }
 }
 
 }  // namespace
 
-// ---- The switch in ViceMenu and Kerosene ----------------------------------------------------------------------------
-const MenuSwitch kMenuSwitch = {"io.github.darthpotato.fairprofile", "Fair Profile", "0.5.2", "ACAB",
-                                "On: killing cops doesn't count against your Criminal Profile."};
-bool menuSwitchGet() {
-    readSettings();
-    return g_acab;
+// ---- The switches in ViceMenu and Kerosene --------------------------------------------------------------------------
+namespace {
+template <int N> bool settingGet() {
+    static bool read = false;
+    if (!read) { read = true; readSettings(); }  // Kerosene can ask before the script starts
+    return on(N);
 }
-void menuSwitchSet(bool on) {
-    g_acab = on;
-    saveAcab();
+template <int N> void settingSet(bool value) {
+    settingGet<N>();
+    g_settings[N].on = value;
+    saveSetting(g_settings[N]);
     readSettings();  // our own save isn't news
-    logf("ACAB is %s now (menu)", g_acab ? "on" : "off");
+    logf("%s is %s now (menu)", g_settings[N].name, on(N) ? "on" : "off");
 }
+}  // namespace
+
+const MenuMod kMenuMod = {"io.github.darthpotato.fairprofile", "Fair Profile", "0.5.2"};
+const MenuSwitch kMenuSwitches[] = {
+    {"ACAB", "On: killing cops doesn't count against your Criminal Profile.", settingGet<kAcab>, settingSet<kAcab>},
+    {"Snitches only", "On: only people on the phone are free to knock out. Off: nobody who survives counts.",
+     settingGet<kSnitchesOnly>, settingSet<kSnitchesOnly>},
+    {"Bikers are free", "On: hitting someone on a bicycle, scooter or motorcycle never counts.", settingGet<kBikersFree>,
+     settingSet<kBikersFree>},
+};
+const int kMenuSwitchCount = (int)(sizeof kMenuSwitches / sizeof *kMenuSwitches);
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {

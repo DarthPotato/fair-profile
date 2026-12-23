@@ -4,8 +4,9 @@ A [ViceHook](https://github.com/0x000NULL/vicehook) plugin for GTA VI story mode
 fairer:
 
 - **Non-lethal is fine.** A penalty whose victim is still alive (knocked out, hit, shot but not killed) doesn't count.
-  That covers bystanders who are calling the cops on you, drivers, anyone. **Killing still counts.**
-- **Bikers are exempt.** No penalty for hitting or running over someone who was riding a bicycle, e-bike, scooter,
+  That covers bystanders who are calling the cops on you, drivers, anyone. **Killing still counts.** Want it stricter? Turn on
+  **Snitches only** and only people on the phone are free to knock out.
+- **Bikers are exempt (you can turn this off).** No penalty for hitting or running over someone who was riding a bicycle, e-bike, scooter,
   mobility scooter or motorcycle, even if it kills them.
 - **ACAB (off unless you turn it on).** Killing cops costs nothing either.
 - **No sudden whole-tier drops for nothing.** The game can also take you down a whole tier at once. That only counts if a
@@ -35,14 +36,19 @@ have ViceHook. Close the game first.
 
 **Remove:** delete `FairProfile.asi`, or run `install.bat -RemoveMod fair-profile`.
 
-## The ACAB setting
+## Settings
 
-Switch it in game: **ViceMenu > Plugins > Fair Profile** or **Kerosene > Addons > Fair Profile**. It's remembered. (The ViceMenu page
-needs ViceHook 0.12 or newer; the file below works with any.)
+Switch them in game: **ViceMenu > Plugins > Fair Profile** or **Kerosene > Addons > Fair Profile**. They're remembered. (The
+ViceMenu page needs ViceHook 0.12 or newer; the file below works with any.)
 
-Without a menu: `FairProfile.ini` appears next to the plugin the first time you play. Change `acab=no` to `acab=yes` and save the file: it
-counts right away, also while you play. `no` is the default and leaves cops as the game has them. It covers everyone in the
-game's police group; undercover or story cops outside that group count as usual.
+| Switch | In `FairProfile.ini` | At first | What it does |
+|---|---|---|---|
+| ACAB | `acab` | off | On: killing cops costs nothing. It covers everyone in the game's police group; undercover or story cops outside that group count as usual. |
+| Snitches only | `snitches_only` | off | Off: nobody who survives counts. On: only people who are on the phone, or were in the last two minutes, are free to knock out. Hurting anyone else counts, as in the game. |
+| Bikers are free | `bikers_free` | on | On: hitting a biker never counts. Off: it does, as in the game. |
+
+Without a menu: `FairProfile.ini` appears next to the plugin the first time you play. Write `yes` or `no` behind a setting and save
+the file: it counts within a few seconds, also while you play.
 
 ## How it works
 
@@ -59,7 +65,9 @@ The score itself, its tiers and the natives that read it were documented by
 
 ## Changes
 
-- **0.5.2:** a penalty that doesn't count no longer reaches the partner either. Works in folders with any letters in their name (a user name in another alphabet, say), tells you when a setting can't be
+- **0.5.2:** much lighter: it used to look at everyone nearby at once, several times a second, which could stutter in busy places or
+  with more mods installed. Now it's a few people per frame. Two new switches: Snitches only, and Bikers are free.
+  A penalty that doesn't count no longer reaches the partner either. Works in folders with any letters in their name (a user name in another alphabet, say), tells you when a setting can't be
   saved, gets along with another mod that hooks the same function, and does nothing on a game version it doesn't know.
 - **0.5.1:** the ACAB switch in ViceMenu and Kerosene, no whole-tier drops for nothing.
 
