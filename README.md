@@ -74,6 +74,8 @@ The score itself, its tiers and the natives that read it were documented by
 
 ## Build
 
+Working on the code? Read [DEVELOPMENT.md](DEVELOPMENT.md) first.
+
 `build.bat` (MSVC 2022 Build Tools, x64) builds `build\FairProfile.asi` from `src\fairprofile.cpp` against the
 ViceHook SDK in `sdk\`. `tools\events_to_inc.py` turns `FairProfileEvents.txt` into `src\events.inc`.
 
