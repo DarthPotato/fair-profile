@@ -161,7 +161,7 @@ All next to the `.asi`.
   `g_keroWant` until the next tick.
 - **VISE** has its own ViceHook bridge. The `.asi` goes into `plugins`, not `mods`.
 - 0.5.3 was tested in game on VODKA with VISE 0.9.9: 27 checks of the switches with people, cops and riders, alive and dead, all right, and six
-  reloads without a fault. On larp-more-better with VISE 0.9.9 it was only seen starting. The final build under ViceHook itself: offline only.
+  reloads without a fault. On larp-more-better with VISE 0.9.9: 21 cases right, 0 wrong, one reload (people, cops, bikers; not tried there: people on the phone, cops with ACAB on). The final build under ViceHook itself: offline only.
 
 ## Performance
 
