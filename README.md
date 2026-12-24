@@ -15,7 +15,7 @@ fairer:
   doesn't count for the other.
 - Everything else is unchanged, and rewards always go through.
 
-**Version 0.5.2.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
+**Version 0.5.3.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
 when the biker was thrown off first; other kills still count; every logged event changes the score by exactly its weight. With
 ACAB on, killing a patrol cop costs nothing; with it off, the usual points. The three switches: in four mixes, with people alive, on
 the phone and dead, cops, and someone on an e-bike, every decision was right. The whole-tier rule hasn't come up in a test yet. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
@@ -26,7 +26,7 @@ forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 You need [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.10.1 or newer (or VISE). Kerosene and ViceMenu installs already
 have ViceHook. Close the game first.
 
-**Easiest:** download [`fair-profile-0.5.2.zip`](https://github.com/DarthPotato/fair-profile/releases/latest) and drop it, still zipped, onto
+**Easiest:** download [`fair-profile-0.5.3.zip`](https://github.com/DarthPotato/fair-profile/releases/latest) and drop it, still zipped, onto
 `install.bat` in the ViceHook folder you unzipped (ViceHook 0.30 or newer).
 
 **By hand, one file:** open the zip and copy `asi\FairProfile.asi` into
@@ -65,6 +65,9 @@ The score itself, its tiers and the natives that read it were documented by
 
 ## Changes
 
+- **0.5.3:** with Jason and Lucia together, one that didn't count could swallow the partner's loss for one that did, right before it
+  (a pedestrian and then a biker, say). Now the partner loses exactly what they should. A typo in the settings file no longer
+  switches something on or off. Kerosene no longer switches the mod off after a few reloads. Safer with other mods and with the game's own threads, also when mods are reloaded while you play.
 - **0.5.2:** much lighter: it used to look at everyone nearby at once, several times a second, which could stutter in busy places or
   with more mods installed. Now it's a few people per frame. Two new switches: Snitches only, and Bikers are free.
   **Snitches only is on at first**, so knocking out people who aren't on the phone counts again; turn it off to have it as before.

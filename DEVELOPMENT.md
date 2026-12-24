@@ -3,7 +3,7 @@
 A ViceHook plugin (one `.asi`, C++) for GTA VI 1.0.2.1 story mode. It holds back each Criminal Profile penalty for one
 frame, looks at the victim, and then drops the penalty or lets the game score it.
 
-What players see, the rules and the settings are in [README.md](README.md). This file describes version 0.5.2.
+What players see, the rules and the settings are in [README.md](README.md). This file describes version 0.5.3.
 "Unverified" means nobody has confirmed it in the game.
 
 ## Source map
@@ -48,11 +48,12 @@ The game calls this score "temperament". The research, with addresses and events
    of 512. Rewards and neutral events go straight on to the game. Penalties are held.
 2. The plugin's script fiber (`scriptMain`) empties the queue in its next frame. `judge` calls `exemption`, which looks at
    the victim with natives.
-3. If the penalty counts, `handBack` calls the same native again with `g_replaying` set. The game then scores it itself, with
+3. If the penalty counts, `handBack` calls the same native again, with `g_replayer` set to its thread. The game then scores it itself, with
    its own rules. The final amount isn't always the weight, so don't add points yourself.
-4. If it doesn't count, nothing is called and `rememberDropped` notes it for the partner's copy.
+4. If it doesn't count, nothing is called. Both outcomes are noted with `rememberDecided` for the partner's copy.
 
-The hook and the fiber both run on the game's script thread, never at the same time. That is why the queue has no lock.
+The game runs its scripts on several threads, also while the plugin's own fiber runs (ViceHook's `main.h` says so). `g_lock` guards
+both queues, `g_counted` and `g_decided`. Hold it for a few copies only: never around a native, a `WAIT` or the game's own function.
 If it is full, the penalty goes through unfiltered and the log says so.
 
 ### Order of the rules in `exemption`
@@ -78,6 +79,10 @@ triggers them isn't known.
 
 When Jason and Lucia are together, the game sends the same event for the other one 0.04 to 0.16 s later, through the
 amount path. `hooked2` drops one copy for each dropped penalty, if it comes within 1 second. Other calls pass.
+
+If one penalty counted and another of the same event was dropped within that second, the first copy is taken for the counted
+one's, whichever came first. In four logs none of 100 dropped penalties was ever copied, against 67 of 122 counted ones, so the
+game probably only copies what it scored itself. If a test in game confirms that, all of this can go.
 
 ### People nearby
 
@@ -110,8 +115,8 @@ change that line for another edition.
 **This repo has no tests.** The maintainer has two private ones:
 
 - An offline test. It includes `fairprofile.cpp`, links a fake `ViceHook.dll` and builds a fake game image in memory. It covers
-  the hooks going in and out, another mod's hook on top, unknown builds, all 128 mixes of switches and victims, the partner's
-  copy, the settings file, a folder with non-Latin letters, and natives that take 25 us.
+  the hooks going in and out, another mod's hook on top or just before, unknown builds, four threads sending penalties at once, all 128 mixes of switches and victims, the partner's
+  copy in every order, taking the hooks out 300 times while three threads call them, the settings file, a folder with non-Latin letters, and natives that take 25 us.
 - A plugin for the running game. It submits real penalties for chosen people and compares the score with what it should be.
 
 If you change the hooks or the rules, write tests like these first. They could be added to the repo.
@@ -155,7 +160,8 @@ All next to the `.asi`.
   has started, so `settingGet` reads the file itself. Its items may only be changed on its own fiber. That is why a change waits in
   `g_keroWant` until the next tick.
 - **VISE** has its own ViceHook bridge. The `.asi` goes into `plugins`, not `mods`.
-- 0.5.2 was tested in game on VODKA. On larp-more-better, only earlier versions were.
+- 0.5.3 was tested in game on VODKA with VISE 0.9.9: 27 checks of the switches with people, cops and riders, alive and dead, all right, and six
+  reloads without a fault. On larp-more-better with VISE 0.9.9 it was only seen starting. The final build under ViceHook itself: offline only.
 
 ## Performance
 
@@ -168,8 +174,13 @@ All next to the `.asi`.
 
 ## Known limits
 
-- **Known bug, rare:** with both characters together, a hit is forgiven, and a hit of the same kind counts a fraction of a
-  second later. The partner can then lose points for both. `handBack` forgets every drop of that event for that character.
+- A score changed by another mod's menu looks like a loaded save. A whole-tier drop in the next 5 minutes can then be forgiven.
+- When VISE reloads the plugins, penalties held in that one frame are let go, and one itemset is never freed.
+- After loading a save within two seconds of an event, or one with the same scores, a whole-tier drop in the next 5 minutes can count
+  for what happened before the load. People seen as bikers, callers or cops are remembered over a load too (two minutes).
+- Someone who starts a call and is hit before the plugin looked at them (up to a second in a crowd) can count, if the call is over
+  by then. A biker is remembered for up to 150 seconds, not 120.
+- 100 events in one frame can take about 25 ms. Never seen in play.
 - Penalties with an amount given by a script aren't filtered, except the partner's copy.
 - Undercover or story cops outside the `COP` group count as civilians.
 - The whole-tier rule never came up in a game test. Unverified.
@@ -179,6 +190,14 @@ All next to the `.asi`.
 ## Traps
 
 - Don't call natives inside `hooked` or `hooked2`.
+- ViceHook runs the unload handler on the script thread, natives allowed. **VISE runs it on a thread of its own while the game goes on,
+  refuses natives there and frees the DLL right after.** `uninstall` tells them apart by thread id. Writing all 16 bytes back at once
+  isn't enough: the processor reads the jump and its address separately, and the offline test crashed on that. `writeCode` therefore puts
+  a jump to itself at the door first, then the rest, then the door. Both hooks go in and out that way.
+- The DLL may only go when nobody is in a hook: `takeOut` waits for `g_inside` to be 0. If that takes too long, the plugin stays in memory.
+- An exception while hooking or while deciding the last penalties must not leave a jump behind: both are guarded, and `takeOut` runs after.
+- Kerosene notices only once a second that an addon's DLL is gone, and calls its tick until then (seen in game on VISE 0.9.9: an access
+  violation that Kerosene caught; it switches an addon off after a few). `menuSwitchLeave` takes the tick back before the plugin goes.
 - Install the main hook first. An older version could leave the second hook in after a failed start; the next reload would have
   left a jump into unloaded code.
 - Before taking a hook out, check that the jump is still ours. If another mod hooked on top, the plugin pins itself in memory and

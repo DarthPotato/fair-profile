@@ -1,4 +1,4 @@
-// Fair Profile 0.5.2: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
+// Fair Profile 0.5.3: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
 //
 // Rules:
 //   1. Non-lethal is fine for snitches: a penalty whose victim is still alive (knocked out, hit, shot but not killed) and
@@ -194,7 +194,15 @@ bool readSettings() {
     for (Setting& g : g_settings) {
         const std::wstring v = files::iniText(kIni, kSection, g.key, L"");
         if (v.empty() && first && files::iniWrite(kIni, kSection, g.key, g.on ? L"yes" : L"no") && files::info(kIni, &a)) last = a.ftLastWriteTime;
-        if (!v.empty()) g.on = wcschr(L"yY1tT", v[0]) || _wcsnicmp(v.c_str(), L"on", 2) == 0;
+        const std::wstring word = v.substr(0, v.find_first_of(L" \t;#"));
+        const auto is = [&](std::initializer_list<const wchar_t*> words) {
+            for (const wchar_t* w : words)
+                if (_wcsicmp(word.c_str(), w) == 0) return true;
+            return false;
+        };
+        if (is({L"yes", L"y", L"1", L"true", L"t", L"on"})) g.on = true;
+        else if (is({L"no", L"n", L"0", L"false", L"f", L"off"})) g.on = false;
+        else if (!v.empty()) logf("FairProfile.ini: %ls=%ls isn't yes or no, so it stays %s", g.key, v.c_str(), g.on ? "yes" : "no");
     }
     first = false;
     return true;
@@ -209,10 +217,11 @@ std::string rules() {
 }
 
 // Written back when a menu's switch changes it (the comments in the file stay).
-void saveSetting(const Setting& g) {
-    if (files::iniWrite(kIni, kSection, g.key, g.on ? L"yes" : L"no")) return;
+bool saveSetting(const Setting& g) {
+    if (files::iniWrite(kIni, kSection, g.key, g.on ? L"yes" : L"no")) return true;
     logf("couldn't save FairProfile.ini (error %lu)", GetLastError());
     showNotification("Fair Profile: couldn't save the setting (read-only folder?). It counts until you close the game.");
+    return false;
 }
 
 // ---- Whole-tier drops ----------------------------------------------------------------------------------------------
@@ -223,11 +232,23 @@ bool tierDrop(uint32_t event) {
 }
 constexpr DWORD kLatelyMs = 5 * 60 * 1000;
 DWORD g_counted[2] = {};  // when a penalty last counted: Jason, Lucia (0: not since the start)
-DWORD& countedAt(uint32_t character) { return g_counted[character == (uint32_t)kLucia]; }
+bool isOne(uint32_t character) { return character == (uint32_t)kJason || character == (uint32_t)kLucia; }
+DWORD& countedAt(uint32_t character) {  // with the lock below
+    static DWORD other;
+    return isOne(character) ? g_counted[character == (uint32_t)kLucia] : other = 0;
+}
+// The game runs its scripts on several threads at once, also while the plugin's own runs (see ViceHook's main.h). This guards
+// both queues, g_counted and g_decided. Held for a few copies only: never around a native, a WAIT or the game's own function.
+SRWLOCK g_lock = SRWLOCK_INIT;
+struct Locked {
+    Locked() { AcquireSRWLockExclusive(&g_lock); }
+    ~Locked() { ReleaseSRWLockExclusive(&g_lock); }
+    Locked(const Locked&) = delete;
+};
 
 // ---- The hook ------------------------------------------------------------------------------------------------------
 // Calls are queued here (the hook runs inside the game's native call, where calling natives ourselves isn't safe) and
-// dealt with from the plugin's own script fiber. Both run on the game's script thread, never at the same time.
+// dealt with from the plugin's own script fiber.
 struct Call {
     uint32_t character, event;
     Entity victim;
@@ -238,8 +259,14 @@ struct Call {
 constexpr int kQueue = 512;
 Call g_queue[kQueue];
 volatile LONG g_head = 0, g_tail = 0, g_dropped = 0;
-bool g_off = false;        // unloaded, but a hook had to stay: everything goes straight to the game
-bool g_replaying = false;  // set while the plugin hands a held penalty back to the game
+volatile LONG g_off = 0;       // being unloaded, or a hook had to stay: everything goes straight to the game
+volatile DWORD g_replayer = 0;  // the thread that is handing a held penalty back to the game
+volatile LONG g_inside = 0;     // calls that are in one of the two hooks now
+struct Inside {
+    Inside() { InterlockedIncrement(&g_inside); }
+    ~Inside() { InterlockedDecrement(&g_inside); }
+    Inside(const Inside&) = delete;
+};
 
 uint8_t* g_base = nullptr;
 uint8_t* g_target = nullptr;
@@ -247,62 +274,76 @@ uint8_t g_saved[15];
 using Fn = void(__fastcall*)(uint64_t, uint64_t, uint64_t, uint64_t);
 Fn g_original = nullptr;
 
+bool copyVictim(uint64_t from, Entity* to) {
+    if (!from) return false;
+    __try {
+        memcpy(to, (const void*)from, sizeof(Entity));
+        return to->valid();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *to = Entity{};
+        return false;
+    }
+}
+
 void __fastcall hooked(uint64_t rcx, uint64_t rdx, uint64_t r8, uint64_t r9) {
-    if (g_replaying || g_off) {  // our own hand-back, or the plugin is on its way out: score it
-        g_original(rcx, rdx, r8, r9);
-        return;
-    }
-    const EventInfo* e = eventInfo((uint32_t)rdx);
-    bool penalty = (e && e->weight < 0.0f) || tierDrop((uint32_t)rdx);
-    LONG h = g_head;
-    if (h - g_tail < kQueue) {
-        Call& c = g_queue[h % kQueue];
-        c.character = (uint32_t)rcx;
-        c.event = (uint32_t)rdx;
-        c.hasVictim = false;
-        c.victim = Entity{};
-        if (r8) {
-            __try {
-                memcpy(&c.victim, (const void*)r8, sizeof(Entity));
-                c.hasVictim = c.victim.valid();
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-            }
-        }
-        c.held = penalty;
+    Inside inside;
+    // Our own hand-back, or the plugin is on its way out: score it.
+    bool hold = false;
+    if (g_replayer != GetCurrentThreadId() && !g_off) {
+        const EventInfo* e = eventInfo((uint32_t)rdx);
+        Call c = {(uint32_t)rcx, (uint32_t)rdx};
+        c.held = (e && e->weight < 0.0f) || tierDrop((uint32_t)rdx);
+        c.hasVictim = copyVictim(r8, &c.victim);
         c.caller = (uint64_t)((uint8_t*)_ReturnAddress() - g_base);
-        g_head = h + 1;
-    } else {
-        g_dropped = g_dropped + 1;
-        penalty = false;  // no room to hold it: let the game have it
+        Locked lock;
+        if (g_off) {
+        } else if (g_head - g_tail < kQueue) {
+            g_queue[g_head % kQueue] = c;
+            g_head = g_head + 1;
+            hold = c.held;
+        } else {
+            g_dropped = g_dropped + 1;  // no room to hold it: let the game have it
+        }
     }
-    if (!penalty) g_original(rcx, rdx, r8, r9);
+    if (!hold) g_original(rcx, rdx, r8, r9);
+}
+bool nextCall(Call* c) {
+    Locked lock;
+    if (g_tail == g_head) return false;
+    *c = g_queue[g_tail % kQueue];
+    g_tail = g_tail + 1;
+    return true;
 }
 
 // The second way in: native 0x4049F64BD9922282 (character, event, float amount) -> 0x14451CE40, which scores an event
 // with the amount the script gives instead of the table's weight. Seen for two things: story scripts (one pushed Lucia from
 // 2.5 to exactly -25), and the copy for the partner: when the two are together, the other one gets the same event 0.04 to
 // 0.16 s later. A copy of a penalty that was just dropped is dropped too, one copy for each. Everything else passes.
-struct Dropped {
+// Of two penalties of the same event, one counted and one dropped, the first copy is always taken for the counted one's: the
+// game was only ever seen sending copies of those it scored itself, and all copies of one event are alike anyway.
+struct Decided {
     uint32_t character, event;
     DWORD when;
+    bool counted;
 };
-Dropped g_lastDropped[16] = {};
-int g_nextDropped = 0;
+constexpr int kDecided = 256;
+Decided g_decided[kDecided] = {};
+int g_nextDecided = 0;
 constexpr DWORD kCopyMs = 1000;
-void rememberDropped(uint32_t character, uint32_t event, DWORD now) {
-    g_lastDropped[g_nextDropped] = {character, event, now};
-    g_nextDropped = (g_nextDropped + 1) % 16;
+void rememberDecided(uint32_t character, uint32_t event, DWORD now, bool counted) {
+    if (!isOne(character)) return;
+    Locked lock;
+    g_decided[g_nextDecided] = {character, event, now, counted};
+    g_nextDecided = (g_nextDecided + 1) % kDecided;
 }
-void forgetDropped(uint32_t character, uint32_t event) {
-    for (Dropped& d : g_lastDropped)
-        if (d.event == event && d.character == character) d = {};
-}
-bool copyOfDropped(uint32_t character, uint32_t event, DWORD now) {
-    for (Dropped& d : g_lastDropped)
-        if (d.event == event && d.character && d.character != character && now - d.when <= kCopyMs) {
-            d = {};
-            return true;
-        }
+bool copyOfDropped(uint32_t character, uint32_t event, DWORD now) {  // with the lock
+    if (!isOne(character)) return false;
+    for (const bool counted : {true, false})
+        for (Decided& d : g_decided)
+            if (d.counted == counted && d.event == event && d.character && d.character != character && now - d.when <= kCopyMs) {
+                d = {};
+                return !counted;
+            }
     return false;
 }
 const uint8_t kPrologue2[17] = {0x56, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24,
@@ -320,17 +361,29 @@ AmountCall g_amounts[64];
 volatile LONG g_aHead = 0, g_aTail = 0;
 
 void __fastcall hooked2(uint64_t rcx, uint64_t rdx, float amount) {
+    Inside inside;
     const uint32_t character = (uint32_t)rcx, event = (uint32_t)rdx;
     const DWORD now = GetTickCount();
-    const bool drop = !g_off && (amount < 0.0f || tierDrop(event)) && copyOfDropped(character, event, now);
-    LONG h = g_aHead;
-    if (!g_off && h - g_aTail < 64) {
-        g_amounts[h % 64] = {character, event, amount, drop};
-        g_aHead = h + 1;
+    bool drop = false;
+    {
+        Locked lock;
+        if (!g_off) {
+            drop = (amount < 0.0f || (tierDrop(event) && !(amount > 0.0f))) && copyOfDropped(character, event, now);
+            if (g_aHead - g_aTail < 64) {
+                g_amounts[g_aHead % 64] = {character, event, amount, drop};
+                g_aHead = g_aHead + 1;
+            }
+        }
+        if (!drop && amount < 0.0f) countedAt(character) = now ? now : 1;
     }
-    if (drop) return;
-    if (amount < 0.0f) countedAt(character) = now ? now : 1;
-    g_original2(rcx, rdx, amount);
+    if (!drop) g_original2(rcx, rdx, amount);
+}
+bool nextAmount(AmountCall* a) {
+    Locked lock;
+    if (g_aTail == g_aHead) return false;
+    *a = g_amounts[g_aTail % 64];
+    g_aTail = g_aTail + 1;
+    return true;
 }
 
 const uint8_t kPrologue[15] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x4C, 0x89, 0xC6, 0x89, 0xD7, 0x89, 0x54, 0x24, 0x24};
@@ -385,26 +438,41 @@ uint8_t* findAmountPath(uint8_t* base) {
     return nullptr;
 }
 
-// Jumps from TARGET's first LEN bytes (no relative addresses in them) to HOOK; *ORIGINAL calls the function as it was.
-// False: nothing was changed.
-bool hookAt(uint8_t* target, size_t len, const void* hook, void** original, uint8_t* saved) {
+// Writes LEN bytes over code that other threads may be calling right now. Doing it in one go isn't enough, even 16 bytes at
+// once: the processor reads a jump first and its address after that. So: a jump to itself holds callers at the door, those already
+// reading get through, then everything behind the door is written, and last the door.
+bool writeCode(uint8_t* target, const uint8_t* bytes, size_t len) {
+    DWORD old = 0, dummy = 0;
+    if (!VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old)) return false;
+    uint16_t door;
+    memcpy(&door, bytes, 2);
+    *reinterpret_cast<volatile uint16_t*>(target) = 0xFEEB;  // EB FE
+    FlushInstructionCache(GetCurrentProcess(), target, len);
+    Sleep(1);
+    memcpy(target + 2, bytes + 2, len - 2);
+    FlushInstructionCache(GetCurrentProcess(), target, len);
+    MemoryBarrier();
+    *reinterpret_cast<volatile uint16_t*>(target) = door;
+    FlushInstructionCache(GetCurrentProcess(), target, len);
+    VirtualProtect(target, len, old, &dummy);
+    return true;
+}
+
+// Jumps from TARGET's first LEN bytes to HOOK; *ORIGINAL calls the function as it was. EXPECTED: what those bytes have to be
+// (no relative addresses in them). False: they aren't, or it can't be written, and nothing was changed.
+bool hookAt(uint8_t* target, size_t len, const uint8_t* expected, const void* hook, void** original, uint8_t* saved) {
     auto tramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!tramp) return false;
-    memcpy(tramp, target, len);
+    memcpy(tramp, expected, len);
     writeAbsJump(tramp + len, target + len);
-    DWORD old = 0;
-    if (!VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old)) {
-        VirtualFree(tramp, 0, MEM_RELEASE);
-        return false;
-    }
+    uint8_t jump[32];
+    memset(jump, 0x90, sizeof jump);
+    writeAbsJump(jump, hook);
+    memcpy(saved, expected, len);
     *original = tramp;
-    memcpy(saved, target, len);
-    writeAbsJump(target, hook);
-    for (size_t i = 14; i < len; ++i) target[i] = 0x90;
-    DWORD dummy = 0;
-    VirtualProtect(target, len, old, &dummy);
-    FlushInstructionCache(GetCurrentProcess(), target, len);
-    return true;
+    if (memcmp(target, expected, len) == 0 && writeCode(target, jump, len)) return true;  // another mod may have come first
+    VirtualFree(tramp, 0, MEM_RELEASE);
+    return false;
 }
 
 // Puts the first bytes back, if our jump is still there. False: another mod has put its own over it since (putting ours
@@ -412,13 +480,7 @@ bool hookAt(uint8_t* target, size_t len, const void* hook, void** original, uint
 bool unhookAt(uint8_t* target, size_t len, const void* hook, const uint8_t* saved) {
     uint8_t ours[14];
     writeAbsJump(ours, hook);
-    DWORD old = 0;
-    if (memcmp(target, ours, sizeof ours) != 0 || !VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old)) return false;
-    memcpy(target, saved, len);
-    DWORD dummy = 0;
-    VirtualProtect(target, len, old, &dummy);
-    FlushInstructionCache(GetCurrentProcess(), target, len);
-    return true;
+    return memcmp(target, ours, sizeof ours) == 0 && writeCode(target, saved, len);
 }
 
 constexpr uint32_t kBuild = 1794606036;  // Xbox Series 1.0.2.1
@@ -429,28 +491,43 @@ bool install() {
     uint8_t* amount = findAmountPath(g_base);
     // In the known build the two are 0x40 apart. In another one, that has to be so too, or it may be some other function.
     if (getGameVersion() != kBuild && (!amount || amount - score != 0x40)) return false;
-    if (!hookAt(score, sizeof kPrologue, reinterpret_cast<void*>(&hooked), reinterpret_cast<void**>(&g_original), g_saved))
+    if (!hookAt(score, sizeof kPrologue, kPrologue, reinterpret_cast<void*>(&hooked), reinterpret_cast<void**>(&g_original), g_saved))
         return false;
     g_target = score;
-    if (amount && hookAt(amount, sizeof kPrologue2, reinterpret_cast<void*>(&hooked2),
+    if (amount && hookAt(amount, sizeof kPrologue2, kPrologue2, reinterpret_cast<void*>(&hooked2),
                          reinterpret_cast<void**>(&g_original2), g_saved2))
         g_target2 = amount;
     return true;
 }
 
+// Takes both hooks out and waits until nobody is in them anymore: the DLL can go. False: something still leads here.
+bool takeOut() {
+    InterlockedExchange(&g_off, 1);
+    const bool out = !g_target || unhookAt(g_target, sizeof kPrologue, reinterpret_cast<void*>(&hooked), g_saved);
+    const bool out2 = !g_target2 || unhookAt(g_target2, sizeof kPrologue2, reinterpret_cast<void*>(&hooked2), g_saved2);
+    if (!out || !out2) return false;
+    for (int i = 0; i < 200; ++i) {
+        const bool empty = g_inside == 0;
+        Sleep(1);  // also for the few instructions before and after the count
+        if (empty && g_inside == 0) return true;
+    }
+    return false;
+}
+
 bool installGuarded() {
     __try {
-        return install();
+        if (install()) return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        takeOut();  // not one hook without the rest
     }
+    return false;
 }
 
 void handBack(const Call& c) {
-    forgetDropped(c.character, c.event);  // the next copy for the partner is this one's
-    g_replaying = true;
+    rememberDecided(c.character, c.event, GetTickCount(), true);  // the next copy for the partner is this one's
+    g_replayer = GetCurrentThreadId();
     vh::invoke<void>(kSubmitNative, (int)c.character, (int)c.event, c.victim);
-    g_replaying = false;
+    g_replayer = 0;
 }
 
 // ---- Looking at victims and riders (from the fiber) ----------------------------------------------------------------------
@@ -612,34 +689,47 @@ const char* exemption(const Call& c, DWORD now, char* about, size_t cap) {
 // The same for every held call; remembers what counted.
 const char* judge(const Call& c, DWORD now, char* about, size_t cap) {
     const char* why = exemption(c, now, about, cap);
+    Locked lock;
     DWORD& at = countedAt(c.character);
     if (tierDrop(c.event)) return why ? why : at && now - at < kLatelyMs ? nullptr : "a whole tier, but nothing counted lately";
     if (!why) at = now ? now : 1;
     return why;
 }
 
-void uninstall() {
+DWORD g_scriptThread = 0;
+
+// Penalties still held get their decision first.
+void decideRest() {
     dropSet();
-    if (!g_target) return;
-    // Penalties still held get their decision first.
-    while (g_tail != g_head) {
-        Call c = g_queue[g_tail % kQueue];
-        g_tail = g_tail + 1;
+    Call c;
+    while (nextCall(&c)) {
         char about[300];
         if (c.held && !judge(c, GetTickCount(), about, sizeof about)) handBack(c);
     }
-    const bool out = unhookAt(g_target, sizeof kPrologue, reinterpret_cast<void*>(&hooked), g_saved);
-    const bool out2 = !g_target2 || unhookAt(g_target2, sizeof kPrologue2, reinterpret_cast<void*>(&hooked2), g_saved2);
-    if (out && out2) {
+}
+void decideRestGuarded() {
+    __try {
+        decideRest();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {  // whatever happens there: the hooks have to go
+        g_replayer = 0;
+    }
+}
+
+void uninstall() {
+    menuSwitchLeave();
+    InterlockedExchange(&g_off, 1);  // what the game sends from now on goes straight through
+    // VISE calls this on a thread of its own, where natives do nothing: that frame's penalties are let go.
+    if (!g_scriptThread || GetCurrentThreadId() == g_scriptThread) decideRestGuarded();
+    if (!g_target) return;
+    if (takeOut()) {
         logf("hooks taken out");
     } else {
-        // Something still jumps here: this copy stays in memory, passing everything on, until the game is closed.
-        g_off = true;
+        // Something still leads here: this copy stays in memory, passing everything on, until the game is closed.
         HMODULE self = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                            reinterpret_cast<LPCWSTR>(&hooked), &self);
         scriptUnregister(g_module);
-        logf("another mod changed the same function since: restart the game to use Fair Profile again");
+        logf("the function is still in use, or another mod changed it since: restart the game to use Fair Profile again");
     }
     // The trampoline stays allocated: a call already inside it must be able to finish.
 }
@@ -675,8 +765,9 @@ void measureEnd() {
 #endif
 
 void scriptMain() {
+    g_scriptThread = GetCurrentThreadId();
     loadEvents();
-    logf("0.5.2 loaded (ViceHook %06X, game %u): %d events (%d from FairProfileEvents.txt)", getHookVersion(), getGameVersion(),
+    logf("0.5.3 loaded (ViceHook %06X, game %u): %d events (%d from FairProfileEvents.txt)", getHookVersion(), getGameVersion(),
          g_eventCount, g_eventsFromFile);
     readSettings();
     logf("%s (FairProfile.ini)", rules().c_str());
@@ -690,9 +781,10 @@ void scriptMain() {
     }
     logf("hooked the scoring function at game+%llX%s", (unsigned long long)(g_target - g_base),
          g_target2 ? ", and the amount path too" : " (the amount path wasn't found)");
-    showNotification(("Fair Profile 0.5.2: " + rules() + " against your profile").c_str());
+    showNotification(("Fair Profile 0.5.3: " + rules() + " against your profile").c_str());
 
     logf("ViceMenu page: %s", menuSwitchAdd(g_module) ? "added" : "this ViceHook has no menu pages");
+    menuSwitchSync();  // Kerosene may have shown its switches before the file was read again
     float lastJ = scoreOf(kJason), lastL = scoreOf(kLucia);
     logf("scores now: Jason %.2f, Lucia %.2f", lastJ, lastL);
     LONG dropped = 0;
@@ -701,16 +793,14 @@ void scriptMain() {
     for (;;) {
         MEASURE_BEGIN();
         DWORD now = GetTickCount();
-        while (g_tail != g_head) {
-            Call c = g_queue[g_tail % kQueue];
-            g_tail = g_tail + 1;
+        for (Call c; nextCall(&c);) {
             lastEvent = now;
             const EventInfo* e = eventInfo(c.event);
             char about[300] = "";
             const char* why = nullptr;
             if (c.held) {
                 why = judge(c, now, about, sizeof about);
-                if (why) rememberDropped(c.character, c.event, now);
+                if (why) rememberDecided(c.character, c.event, now, false);
                 else handBack(c);
             } else if (c.hasVictim && ENTITY::DOES_ENTITY_EXIST(c.victim) && ENTITY::IS_ENTITY_A_PED(c.victim) &&
                        ridingNow(c.victim)) {
@@ -724,9 +814,7 @@ void scriptMain() {
                 logf("%s event 0x%08X (not in the table): %s", who(c.character), c.event, what);
             if (about[0]) logf("    %s", about);
         }
-        while (g_aTail != g_aHead) {
-            AmountCall a = g_amounts[g_aTail % 64];
-            g_aTail = g_aTail + 1;
+        for (AmountCall a; nextAmount(&a);) {
             lastEvent = now;
             logf("%s event 0x%08X with an amount from the script: %+.2f (%s)", who(a.character), a.event, a.amount,
                  a.dropped ? "the partner's copy of a dropped one: DROPPED" : "passed");
@@ -765,6 +853,7 @@ void scriptMain() {
         if (j != lastJ) logf("score Jason %.2f -> %.2f (%+.2f)", lastJ, j, j - lastJ);
         if (l != lastL) logf("score Lucia %.2f -> %.2f (%+.2f)", lastL, l, l - lastL);
         if ((j != lastJ || l != lastL) && now - lastEvent > 2000 && (g_counted[0] || g_counted[1])) {
+            Locked lock;
             g_counted[0] = g_counted[1] = 0;  // changed by itself: another save was loaded, and what counted before it is gone
             logf("a save was loaded: starting over");
         }
@@ -787,13 +876,12 @@ template <int N> bool settingGet() {
 template <int N> void settingSet(bool value) {
     settingGet<N>();
     g_settings[N].on = value;
-    saveSetting(g_settings[N]);
-    readSettings();  // our own save isn't news
+    if (saveSetting(g_settings[N])) readSettings();  // our own save isn't news
     logf("%s is %s now (menu)", g_settings[N].name, on(N) ? "on" : "off");
 }
 }  // namespace
 
-const MenuMod kMenuMod = {"io.github.darthpotato.fairprofile", "Fair Profile", "0.5.2"};
+const MenuMod kMenuMod = {"io.github.darthpotato.fairprofile", "Fair Profile", "0.5.3"};
 const MenuSwitch kMenuSwitches[] = {
     {"ACAB", "On: killing cops doesn't count against your Criminal Profile.", settingGet<kAcab>, settingSet<kAcab>},
     {"Snitches only", "On: only people on the phone are free to knock out. Off: everyone who survives is free.",

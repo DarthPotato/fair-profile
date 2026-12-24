@@ -33,11 +33,25 @@ inline int g_keroWant[kMaxMenuSwitches] = {-1, -1, -1, -1};  // the value each s
 
 inline void menuSwitchSync() {
     using namespace menuswitch;
+    const KeroseneApiV1* const kero = g_kero;  // read once: menuSwitchLeave() can come from another thread (VISE)
     for (int i = 0; i < kMenuSwitchCount; ++i) {
         const int on = kMenuSwitches[i].get() ? 1 : 0;
         if (g_itemSet && g_page > 0 && g_item[i] >= 0) g_itemSet(g_page, g_item[i], on);
         if (g_keroTicks) g_keroWant[i] = on;
-        else if (g_kero && g_keroItem[i]) g_kero->item_set_toggle(g_kero->context, g_keroItem[i], on);
+        else if (kero && g_keroItem[i]) kero->item_set_toggle(kero->context, g_keroItem[i], on);
+    }
+}
+
+// Before the plugin goes: Kerosene notices that only once a second, and would call our tick until then. It counts that as a
+// fault, and switches an addon off after a few.
+inline void menuSwitchLeave() {
+    using namespace menuswitch;
+    const KeroseneApiV1* kero = g_kero;
+    g_kero = nullptr;
+    g_keroTicks = false;
+    __try {
+        if (kero) kero->register_tick(kero->context, nullptr, nullptr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {  // Kerosene went first
     }
 }
 
@@ -98,8 +112,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
             [](void* user, int32_t value) { menuSwitchUsed((int)(intptr_t)user, value != 0); }, reinterpret_cast<void*>((intptr_t)i));
     g_keroTicks = api->register_tick(api->context, [](void*, double) {
         for (int i = 0; i < kMenuSwitchCount; ++i) {
-            if (g_keroWant[i] < 0 || !g_kero || !g_keroItem[i]) continue;
-            g_kero->item_set_toggle(g_kero->context, g_keroItem[i], g_keroWant[i]);
+            const KeroseneApiV1* const kero = g_kero;
+            if (g_keroWant[i] < 0 || !kero || !g_keroItem[i]) continue;
+            kero->item_set_toggle(kero->context, g_keroItem[i], g_keroWant[i]);
             g_keroWant[i] = -1;
         }
     }, nullptr) == KEROSENE_OK;
