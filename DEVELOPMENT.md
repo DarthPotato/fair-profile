@@ -90,7 +90,7 @@ A rider who was knocked off, or a snitch who put the phone away, must still be k
 three memories of 256 peds: riders, cops, callers.
 
 - It lists people with an itemset and `_GET_ENTITIES_NEAR_POINT`. It doesn't use ViceHook's `worldGetAll`: that copies the
-  whole ped storage each time, and it returned -1 under VISE 0.9.7.
+  whole ped storage each time, and it returned -1 under VISE 0.9.7. VISE 1.0.0 has it, but there one call took 20 to 120 ms. Don't go back to it.
 - It looks at no more than 6 people a frame, and stops after 0.1 ms.
 - When natives are slow (over 0.04 ms a person) it changes from `kQuick` (150 m, new list after 0.5 s) to `kSlow` (90 m, 1 s,
   0.2 ms a frame).
@@ -161,7 +161,9 @@ All next to the `.asi`.
   `g_keroWant` until the next tick.
 - **VISE** has its own ViceHook bridge. The `.asi` goes into `plugins`, not `mods`.
 - 0.5.3 was tested in game on VODKA with VISE 0.9.9: 27 checks of the switches with people, cops and riders, alive and dead, all right, and six
-  reloads without a fault. On larp-more-better with VISE 0.9.9: 21 cases right, 0 wrong, one reload (people, cops, bikers; not tried there: people on the phone, cops with ACAB on). The final build under ViceHook itself: offline only.
+  reloads without a fault. On larp-more-better with VISE 0.9.9: 21 cases right, 0 wrong, one reload (people, cops, bikers; not tried there: people on the phone, cops with ACAB on). 
+- Again on 2026-12-25, VODKA 0.9.2, Kerosene 0.15.0, together with our other mods. VISE 1.0.0: 14 cases right, 0 wrong, one reload.
+  ViceHook 0.34.0 without VISE: 18 right, 0 wrong, one reload. On both, people on the phone who survive a hit weren't around to test.
 
 ## Performance
 
@@ -170,6 +172,8 @@ All next to the `.asi`.
 - Under ViceHook 0.31 one native takes 1 to 25 us, depending on that start of the game. The cause is a memory check inside
   ViceHook ([issue 99](https://github.com/0x000NULL/vicehook/issues/99)).
 - 0.5.2 measured 0.02 to 0.03 ms on a fast start and 0.15 ms on a slower one. The offline test gave 0.12 ms with 25 us natives.
+- 0.5.3 on 2026-12-25: 0.02 to 0.05 ms a frame on VISE 1.0.0 (most 0.84 ms in one frame), 0.12 ms on ViceHook 0.34.0 in a slow start, with 19 to
+  22 us a native (most 0.76 ms).
 - Rule: spread every loop over people across frames, and stop by time, not only by count. One quick run proves nothing.
 
 ## Known limits
@@ -192,7 +196,7 @@ All next to the `.asi`.
 - Don't call natives inside `hooked` or `hooked2`.
 - ViceHook runs the unload handler on the script thread, natives allowed. **VISE runs it on a thread of its own while the game goes on,
   refuses natives there and frees the DLL right after.** `uninstall` tells them apart by thread id. Writing all 16 bytes back at once
-  isn't enough: the processor reads the jump and its address separately, and the offline test crashed on that. `writeCode` therefore puts
+  isn't enough (VISE 1.0.0 runs it on the script thread too, by its notes; older ones are still around): the processor reads the jump and its address separately, and the offline test crashed on that. `writeCode` therefore puts
   a jump to itself at the door first, then the rest, then the door. Both hooks go in and out that way.
 - The DLL may only go when nobody is in a hook: `takeOut` waits for `g_inside` to be 0. If that takes too long, the plugin stays in memory.
 - An exception while hooking or while deciding the last penalties must not leave a jump behind: both are guarded, and `takeOut` runs after.
