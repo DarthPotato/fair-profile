@@ -8,6 +8,8 @@
 #include <cstdio>
 #include "main.h"
 #include "../sdk/kerosene/kerosene_addon.h"
+#include "kerosene_off.h"
+#include <string>
 
 struct MenuMod {
     const char *id, *name, *version;  // its Kerosene addon id, its name (the page's title), its version
@@ -82,11 +84,17 @@ inline bool menuSwitchAdd(HMODULE self) {
         it.ctx = reinterpret_cast<void*>((intptr_t)i);
         g_item[i] = itemAdd(g_page, &it);
         all &= g_item[i] >= 0;
-        VhMenuItem info{};
-        info.size = sizeof info;
-        info.kind = VH_ITEM_INFO;
-        info.label = kMenuSwitches[i].description;
-        itemAdd(g_page, &info);
+        for (std::string left = kMenuSwitches[i].description; !left.empty();) {  // ViceMenu doesn't wrap: about 44 letters fit
+            size_t n = left.size() > 44 ? left.rfind(' ', 44) : left.size();
+            if (n == std::string::npos) n = left.size();
+            const std::string line = left.substr(0, n);
+            left.erase(0, n + 1);
+            VhMenuItem info{};
+            info.size = sizeof info;
+            info.kind = VH_ITEM_INFO;
+            info.label = line.c_str();
+            itemAdd(g_page, &info);
+        }
     }
     return all;
 }
@@ -105,12 +113,16 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     if (api->abi_major != KEROSENE_ADDON_ABI_MAJOR) return KEROSENE_UNSUPPORTED_ABI;
     using namespace menuswitch;
     g_kero = api;
+    kerooff::set(false);
+    kerooff::g_clean = KEROSENE_API_HAS(api, get_state) && (api->get_state(api->context) & KEROSENE_STATE_CLEAN_MODE);
     const KeroMenu menu = api->menu_create(api->context, kMenuMod.name);
     for (int i = 0; i < kMenuSwitchCount; ++i)
         g_keroItem[i] = api->add_toggle(
             api->context, menu, kMenuSwitches[i].label, kMenuSwitches[i].description, kMenuSwitches[i].get() ? 1 : 0,
             [](void* user, int32_t value) { menuSwitchUsed((int)(intptr_t)user, value != 0); }, reinterpret_cast<void*>((intptr_t)i));
     g_keroTicks = api->register_tick(api->context, [](void*, double) {
+        const KeroseneApiV1* const k = g_kero;
+        kerooff::g_clean = k && KEROSENE_API_HAS(k, get_state) && (k->get_state(k->context) & KEROSENE_STATE_CLEAN_MODE);
         for (int i = 0; i < kMenuSwitchCount; ++i) {
             const KeroseneApiV1* const kero = g_kero;
             if (g_keroWant[i] < 0 || !kero || !g_keroItem[i]) continue;
@@ -124,6 +136,8 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     menuswitch::g_kero = nullptr;
     menuswitch::g_keroTicks = false;
+    kerooff::g_clean = false;
+    kerooff::set(true);  // switched off or removed
     for (int i = 0; i < kMaxMenuSwitches; ++i) {
         menuswitch::g_keroItem[i] = 0;
         menuswitch::g_keroWant[i] = -1;

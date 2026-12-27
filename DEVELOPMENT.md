@@ -3,7 +3,7 @@
 A ViceHook plugin (one `.asi`, C++) for GTA VI 1.0.2.1 story mode. It holds back each Criminal Profile penalty for one
 frame, looks at the victim, and then drops the penalty or lets the game score it.
 
-What players see, the rules and the settings are in [README.md](README.md). This file describes version 0.5.3.
+What players see, the rules and the settings are in [README.md](README.md). This file describes version 0.5.4.
 "Unverified" means nobody has confirmed it in the game.
 
 ## Source map
@@ -14,6 +14,7 @@ What players see, the rules and the settings are in [README.md](README.md). This
 | `src/events.inc` | The game's 563 events and weights, generated. Don't edit by hand |
 | `src/files.h` | Files next to the `.asi`, with wide paths of any length |
 | `src/menu_switch.h` | On/off switches in ViceMenu and Kerosene. Generic: it knows nothing about this mod |
+| `src/kerosene_off.h` | Kerosene's Off switch. Kerosene only tells the addon to stop, and says nothing at all at a start while it's off; ViceHook runs our script on. So the script asks this file, which looks in Kerosene's own `settings.ini` at the start (`addons_enabled`, `addon_disabled`). The same file in all three mods (Street Names, Fair Profile, Bumper Stickers) |
 | `FairProfileEvents.txt` | The source of `events.inc`. Also the format of the optional override file |
 | `tools/events_to_inc.py` | `python tools/events_to_inc.py FairProfileEvents.txt src/events.inc` |
 | `sdk/` | ViceHook's SDK and import library, Kerosene's addon header, and their licences |
@@ -53,7 +54,8 @@ The game calls this score "temperament". The research, with addresses and events
 4. If it doesn't count, nothing is called. Both outcomes are noted with `rememberDecided` for the partner's copy.
 
 The game runs its scripts on several threads, also while the plugin's own fiber runs (ViceHook's `main.h` says so). `g_lock` guards
-both queues, `g_counted` and `g_decided`. Hold it for a few copies only: never around a native, a `WAIT` or the game's own function.
+both queues, `g_counted` and `g_decided`. Take the time inside it when you compare with a time another thread wrote: taken before, it can be the older one, and
+the difference is then 49 days. Hold it for a few copies only: never around a native, a `WAIT` or the game's own function.
 If it is full, the penalty goes through unfiltered and the log says so.
 
 ### Order of the rules in `exemption`
@@ -100,7 +102,13 @@ three memories of 256 peds: riders, cops, callers.
 ### A loaded save
 
 There is no event for it. If a score changes more than 2 seconds after the last event, the plugin assumes a save was loaded and
-clears the times at which penalties counted.
+clears the times at which penalties counted (`saveLoaded`). Not while an event that went through is still waiting in a queue: that one may be what changed the score. One that is held, or was
+dropped, can't be.
+
+### Kerosene's Off switch
+
+Both hooks ask `kerooff::isOff()` themselves, so it counts from the next call on: they pass everything on and queue nothing. The hooks stay in. The script notices a
+moment later (`switchedByKerosene`), watches nobody while it's off, and forgets what counted before: another save may have been loaded meanwhile.
 
 ## Build
 
@@ -116,7 +124,7 @@ change that line for another edition.
 
 - An offline test. It includes `fairprofile.cpp`, links a fake `ViceHook.dll` and builds a fake game image in memory. It covers
   the hooks going in and out, another mod's hook on top or just before, unknown builds, four threads sending penalties at once, all 128 mixes of switches and victims, the partner's
-  copy in every order, taking the hooks out 300 times while three threads call them, the settings file, a folder with non-Latin letters, and natives that take 25 us.
+  copy in every order, a penalty that counts while another is judged, a loaded save against an event that is still waiting, Kerosene's Off, taking the hooks out 300 times while three threads call them, the settings file, a folder with non-Latin letters, and natives that take 25 us.
 - A plugin for the running game. It submits real penalties for chosen people and compares the score with what it should be.
 
 If you change the hooks or the rules, write tests like these first. They could be added to the repo.
@@ -144,12 +152,15 @@ All next to the `.asi`.
 
 | File | Format |
 |---|---|
-| `FairProfile.ini` | Section `[FairProfile]`: `acab`, `snitches_only`, `bikers_free`, each `yes` or `no`. `1`, `true` and `on` also mean yes |
+| `FairProfile.ini` | Section `[FairProfile]`: `acab`, `snitches_only`, `bikers_free`, each `yes` or `no`. `1`, `true` and `on` also mean yes. |
 | `FairProfile.log` | Text, always added to, never shortened |
 
 - `FairProfileEvents.txt` is only read, and only if it exists. Lines are separated by tabs, as in the repo's copy. A line replaces
   or adds one event. Broken lines are skipped.
 - The INI is checked every 10 seconds, and every second while another window is in front.
+- A file that can't be opened, or has none of the lines, is looked at again: another program may just be writing it. A menu choice that couldn't be saved (`unsaved`) is
+  tried again every time the file would be looked at, unless the file has a new value for it.
+- The file is held open while its lines are read (`readLines`), so no other program can take it in between.
 - Missing lines are added at the start, so files from older versions show new settings.
 
 ## Launchers and script hosts
@@ -164,6 +175,12 @@ All next to the `.asi`.
   reloads without a fault. On larp-more-better with VISE 0.9.9: 21 cases right, 0 wrong, one reload (people, cops, bikers; not tried there: people on the phone, cops with ACAB on). 
 - Again on 2026-12-25, VODKA 0.9.2, Kerosene 0.15.0, together with our other mods. VISE 1.0.0: 14 cases right, 0 wrong, one reload.
   ViceHook 0.34.0 without VISE: 18 right, 0 wrong, one reload. On both, people on the phone who survive a hit weren't around to test.
+- 0.5.4 on 2026-12-26, VODKA, copy of a save. Kerosene 0.15.0 with ViceHook 0.34.0: update from 0.5.3 while playing with the settings kept, 24 cases right, 0 wrong (12 not possible:
+  mostly nobody riding), off and on in Kerosene, still off after a reload and after a restart. Kerosene 0.13.5 with ViceHook 0.15.0: start, off, reload, on. That penalties count
+  as in the game while it's off, and two at the same moment, was only tested offline.
+- 0.5.4 again the same day, copies of a save, with our other mods and three to four plugin reloads each, off and on in Kerosene. VODKA with ViceHook 0.35.0 and
+  Kerosene 0.15.0: 35 cases right, 0 wrong. larp-more-better 0.8.1 with VISE 1.0.1 and Kerosene 0.15.0: 21 right, 0 wrong. VODKA with VISE 0.9.9 and Kerosene 0.13.1: 26 right, one
+  not counted as a result: the person on the phone was removed by the game at the moment of the hit ("victim gone"), and such a penalty counts.
 
 ## Performance
 
@@ -174,28 +191,28 @@ All next to the `.asi`.
 - 0.5.2 measured 0.02 to 0.03 ms on a fast start and 0.15 ms on a slower one. The offline test gave 0.12 ms with 25 us natives.
 - 0.5.3 on 2026-12-25: 0.02 to 0.05 ms a frame on VISE 1.0.0 (most 0.84 ms in one frame), 0.12 ms on ViceHook 0.34.0 in a slow start, with 19 to
   22 us a native (most 0.76 ms).
+- 0.5.4 on 2026-12-26, ViceHook 0.34.0 and 0.15.0: 0.06 to 0.12 ms a frame, 7 to 9 ms once at the start, when it hooks.
 - Rule: spread every loop over people across frames, and stop by time, not only by count. One quick run proves nothing.
 
 ## Known limits
 
 - A score changed by another mod's menu looks like a loaded save. A whole-tier drop in the next 5 minutes can then be forgiven.
 - When VISE reloads the plugins, penalties held in that one frame are let go, and one itemset is never freed.
-- After loading a save within two seconds of an event, or one with the same scores, a whole-tier drop in the next 5 minutes can count
+- After loading a save within two seconds of an event, with an event before the next look at the scores (a second), or one with the same scores, a whole-tier drop in the next 5 minutes can count
   for what happened before the load. People seen as bikers, callers or cops are remembered over a load too (two minutes).
-- Someone who starts a call and is hit before the plugin looked at them (up to a second in a crowd) can count, if the call is over
-  by then. A biker is remembered for up to 150 seconds, not 120.
+- Someone who starts a call and is hit before the plugin looked at them (up to a second; longer in a crowd with slow natives) can count, if the call is over
+  by then. The same for a biker who was thrown off that soon. A biker is remembered for up to 150 seconds, not 120.
 - 100 events in one frame can take about 25 ms. Never seen in play.
 - Penalties with an amount given by a script aren't filtered, except the partner's copy.
 - Undercover or story cops outside the `COP` group count as civilians.
 - The whole-tier rule never came up in a game test. Unverified.
-- Nobody has recorded looking at the Kerosene page with all three switches. Unverified.
 - Only build 1.0.2.1 was ever tested.
 
 ## Traps
 
 - Don't call natives inside `hooked` or `hooked2`.
 - ViceHook runs the unload handler on the script thread, natives allowed. **VISE runs it on a thread of its own while the game goes on,
-  refuses natives there and frees the DLL right after.** `uninstall` tells them apart by thread id. Writing all 16 bytes back at once
+  refuses natives there and frees the DLL right after.** `decideRest` tries whether natives work (ViceHook's scripts can change threads, so the thread id says nothing). Writing all 16 bytes back at once
   isn't enough (VISE 1.0.0 runs it on the script thread too, by its notes; older ones are still around): the processor reads the jump and its address separately, and the offline test crashed on that. `writeCode` therefore puts
   a jump to itself at the door first, then the rest, then the door. Both hooks go in and out that way.
 - The DLL may only go when nobody is in a hook: `takeOut` waits for `g_inside` to be 0. If that takes too long, the plugin stays in memory.

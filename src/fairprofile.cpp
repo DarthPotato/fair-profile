@@ -1,4 +1,4 @@
-// Fair Profile 0.5.3: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
+// Fair Profile 0.5.4: fairer criminal profile (temperament) in GTA VI 1.0.2.1 story mode.
 //
 // Rules:
 //   1. Non-lethal is fine for snitches: a penalty whose victim is still alive (knocked out, hit, shot but not killed) and
@@ -104,7 +104,7 @@ void loadEvents() {
         if (sscanf_s(line, "0x%x\t+0x%x\t%f\t%d\t%d\t0x%x", &id, &off, &w, &a, &b, &ticker) != 6) continue;
         int i = 0;
         while (i < g_eventCount && g_events[i].id != id) ++i;
-        if (i >= 1024) break;
+        if (i >= 1024) continue;  // full: lines further down can still replace one
         g_events[i] = {id, w, a, b, ticker};
         if (i == g_eventCount) ++g_eventCount;
         ++g_eventsFromFile;
@@ -152,16 +152,28 @@ struct Setting {
     const wchar_t* key;
     const char* name;
     bool on;
+    bool inFile;           // what the file said when it was last read or written
+    bool unsaved = false;  // changed in a menu, but it couldn't be written: tried again whenever the file is read
 };
 enum { kAcab, kSnitchesOnly, kBikersFree, kSettings };
 Setting g_settings[kSettings] = {
-    {L"acab", "ACAB", false},
-    {L"snitches_only", "Snitches only", true},
-    {L"bikers_free", "Bikers are free", true},
+    {L"acab", "ACAB", false, false},
+    {L"snitches_only", "Snitches only", true, true},
+    {L"bikers_free", "Bikers are free", true, true},
 };
 bool on(int setting) { return g_settings[setting].on; }
 const wchar_t kIni[] = L"FairProfile.ini", kSection[] = L"FairProfile";
 HMODULE g_module = nullptr;
+
+// An editor or a sync program can have the file to itself for a moment, and then every line of it would look like it isn't there. So it's
+// held open while its lines are read: nobody can take it in between. False: it can't be read right now.
+bool readLines(std::wstring (&lines)[kSettings]) {
+    const HANDLE h = CreateFileW(files::path(kIni).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    for (int i = 0; i < kSettings; ++i) lines[i] = files::iniText(kIni, kSection, g_settings[i].key, L"");
+    CloseHandle(h);
+    return true;
+}
 
 // True when the file was new or changed. A line that isn't there leaves its setting as it is; at the start it's added, so
 // a file from an older version shows the new settings too.
@@ -171,8 +183,8 @@ bool readSettings() {
     WIN32_FILE_ATTRIBUTE_DATA a;
     if (!files::info(kIni, &a)) {
         if (!first) return false;
-        if (FILE* f = files::open(kIni, L"w")) {
-            fputs("; Fair Profile. You can change this while you play: save the file and it counts within a few seconds.\n"
+        if (FILE* f = files::open(kIni, L"wx")) {  // x: never over a file that appeared just now
+            const bool written = fputs("; Fair Profile. You can change this while you play: save the file and it counts within a few seconds.\n"
                   "; All of these are also switches in ViceMenu (Plugins) and Kerosene (Addons).\n"
                   "[FairProfile]\n"
                   "; ACAB: yes = killing cops doesn't count against your Criminal Profile either. no = it does, as in the game.\n"
@@ -181,29 +193,43 @@ bool readSettings() {
                   "; no = nobody who survives counts against you.\n"
                   "snitches_only=yes\n"
                   "; Bikers are free: yes = hitting someone on a bicycle, scooter or motorcycle never counts. no = it does, as in the game.\n"
-                  "bikers_free=yes\n", f);
-            fclose(f);
+                  "bikers_free=yes\n", f) >= 0;
+            if (fclose(f) != 0 || !written) DeleteFileW(files::path(kIni).c_str());  // the disk is full: rather none than half of one
         }
         if (!files::info(kIni, &a)) {
             first = false;
             return false;
         }
     }
-    if (!first && CompareFileTime(&a.ftLastWriteTime, &last) == 0) return false;
+    const bool unsaved = std::any_of(std::begin(g_settings), std::end(g_settings), [](const Setting& g) { return g.unsaved; });
+    if (!first && !unsaved && CompareFileTime(&a.ftLastWriteTime, &last) == 0) return false;
+    std::wstring found[kSettings];
+    if (!readLines(found)) return false;  // the next look tries again
     last = a.ftLastWriteTime;
+    int lines = 0;
     for (Setting& g : g_settings) {
-        const std::wstring v = files::iniText(kIni, kSection, g.key, L"");
+        const std::wstring& v = found[&g - g_settings];
         if (v.empty() && first && files::iniWrite(kIni, kSection, g.key, g.on ? L"yes" : L"no") && files::info(kIni, &a)) last = a.ftLastWriteTime;
+        lines += !v.empty();
         const std::wstring word = v.substr(0, v.find_first_of(L" \t;#"));
         const auto is = [&](std::initializer_list<const wchar_t*> words) {
             for (const wchar_t* w : words)
                 if (_wcsicmp(word.c_str(), w) == 0) return true;
             return false;
         };
-        if (is({L"yes", L"y", L"1", L"true", L"t", L"on"})) g.on = true;
-        else if (is({L"no", L"n", L"0", L"false", L"f", L"off"})) g.on = false;
-        else if (!v.empty()) logf("FairProfile.ini: %ls=%ls isn't yes or no, so it stays %s", g.key, v.c_str(), g.on ? "yes" : "no");
+        const bool yes = is({L"yes", L"y", L"1", L"true", L"t", L"on"}), no = is({L"no", L"n", L"0", L"false", L"f", L"off"});
+        if (g.unsaved && (!(yes || no) || yes == g.inFile)) {  // still what it was before the menu: the menu's choice is newer
+            if (files::iniWrite(kIni, kSection, g.key, g.on ? L"yes" : L"no")) {
+                g.unsaved = false;
+                g.inFile = g.on;
+                if (files::info(kIni, &a)) last = a.ftLastWriteTime;
+            }
+        } else if (yes || no) {
+            g.on = g.inFile = yes;
+            g.unsaved = false;
+        } else if (!v.empty()) logf("FairProfile.ini: %ls=%ls isn't yes or no, so it stays %s", g.key, v.c_str(), g.on ? "yes" : "no");
     }
+    if (!lines && !first) last = {};  // not one of them: maybe it was half written, look again
     first = false;
     return true;
 }
@@ -217,10 +243,14 @@ std::string rules() {
 }
 
 // Written back when a menu's switch changes it (the comments in the file stay).
-bool saveSetting(const Setting& g) {
-    if (files::iniWrite(kIni, kSection, g.key, g.on ? L"yes" : L"no")) return true;
+bool saveSetting(Setting& g) {
+    g.unsaved = !files::iniWrite(kIni, kSection, g.key, g.on ? L"yes" : L"no");
+    if (!g.unsaved) {
+        g.inFile = g.on;
+        return true;
+    }
     logf("couldn't save FairProfile.ini (error %lu)", GetLastError());
-    showNotification("Fair Profile: couldn't save the setting (read-only folder?). It counts until you close the game.");
+    showNotification("Fair Profile: couldn't save the setting (read-only folder?). It counts for now, and saving it is tried again.");
     return false;
 }
 
@@ -289,14 +319,14 @@ void __fastcall hooked(uint64_t rcx, uint64_t rdx, uint64_t r8, uint64_t r9) {
     Inside inside;
     // Our own hand-back, or the plugin is on its way out: score it.
     bool hold = false;
-    if (g_replayer != GetCurrentThreadId() && !g_off) {
+    if (g_replayer != GetCurrentThreadId() && !g_off && !kerooff::isOff()) {
         const EventInfo* e = eventInfo((uint32_t)rdx);
         Call c = {(uint32_t)rcx, (uint32_t)rdx};
         c.held = (e && e->weight < 0.0f) || tierDrop((uint32_t)rdx);
         c.hasVictim = copyVictim(r8, &c.victim);
         c.caller = (uint64_t)((uint8_t*)_ReturnAddress() - g_base);
         Locked lock;
-        if (g_off) {
+        if (g_off || kerooff::isOff()) {
         } else if (g_head - g_tail < kQueue) {
             g_queue[g_head % kQueue] = c;
             g_head = g_head + 1;
@@ -363,18 +393,19 @@ volatile LONG g_aHead = 0, g_aTail = 0;
 void __fastcall hooked2(uint64_t rcx, uint64_t rdx, float amount) {
     Inside inside;
     const uint32_t character = (uint32_t)rcx, event = (uint32_t)rdx;
-    const DWORD now = GetTickCount();
     bool drop = false;
     {
         Locked lock;
-        if (!g_off) {
+        const DWORD now = GetTickCount();  // in the lock: never before a time another thread has just noted
+        const bool active = !kerooff::isOff();
+        if (!g_off && active) {
             drop = (amount < 0.0f || (tierDrop(event) && !(amount > 0.0f))) && copyOfDropped(character, event, now);
             if (g_aHead - g_aTail < 64) {
                 g_amounts[g_aHead % 64] = {character, event, amount, drop};
                 g_aHead = g_aHead + 1;
             }
         }
-        if (!drop && amount < 0.0f) countedAt(character) = now ? now : 1;
+        if (active && !drop && amount < 0.0f) countedAt(character) = now ? now : 1;
     }
     if (!drop) g_original2(rcx, rdx, amount);
 }
@@ -671,7 +702,9 @@ const char* exemption(const Call& c, DWORD now, char* about, size_t cap) {
     bool riding = ridingNow(v);
     if (riding) g_riders.remember(v, now);
     bool rider = riding || g_riders.has(v, now, kSeenMs);
-    bool cop = isCop(v) || g_cops.has(v, now, kSeenMs);
+    const bool copNow = isCop(v);
+    if (copNow) g_cops.remember(v, now);
+    bool cop = copNow || g_cops.has(v, now, kSeenMs);
     int health = ENTITY::GET_ENTITY_HEALTH(v);
     bool dead = PED::IS_PED_DEAD_OR_DYING(v, TRUE) != 0 || health <= 0;
     bool ko = PED::WAS_PED_KNOCKED_OUT(v) != 0;
@@ -690,16 +723,17 @@ const char* exemption(const Call& c, DWORD now, char* about, size_t cap) {
 const char* judge(const Call& c, DWORD now, char* about, size_t cap) {
     const char* why = exemption(c, now, about, cap);
     Locked lock;
+    now = GetTickCount();  // hooked2 may have noted a time since NOW
     DWORD& at = countedAt(c.character);
     if (tierDrop(c.event)) return why ? why : at && now - at < kLatelyMs ? nullptr : "a whole tier, but nothing counted lately";
     if (!why) at = now ? now : 1;
     return why;
 }
 
-DWORD g_scriptThread = 0;
-
-// Penalties still held get their decision first.
+// Penalties still held get their decision first. Older VISE versions call this on a thread of their own, where natives do nothing:
+// that frame's penalties are let go.
 void decideRest() {
+    if (!MISC::GET_GAME_TIMER()) return;
     dropSet();
     Call c;
     while (nextCall(&c)) {
@@ -718,8 +752,7 @@ void decideRestGuarded() {
 void uninstall() {
     menuSwitchLeave();
     InterlockedExchange(&g_off, 1);  // what the game sends from now on goes straight through
-    // VISE calls this on a thread of its own, where natives do nothing: that frame's penalties are let go.
-    if (!g_scriptThread || GetCurrentThreadId() == g_scriptThread) decideRestGuarded();
+    decideRestGuarded();
     if (!g_target) return;
     if (takeOut()) {
         logf("hooks taken out");
@@ -735,6 +768,36 @@ void uninstall() {
 }
 
 float scoreOf(uint32_t character) { return vh::invoke<float>(0xDBC5FD94E329B1B7ull, (int)character); }  // Kerosene's notes
+
+// A score that changed with no event for 2 s: another save was loaded, and what counted before it is gone. An event that came in after
+// this frame's were dealt with is still waiting, and may be what changed it: one that went through, not one that's held or was dropped.
+// Call it right after the scores were read.
+bool saveLoaded(DWORD now, DWORD lastEvent) {
+    Locked lock;
+    if (now - lastEvent <= 2000 || !(g_counted[0] || g_counted[1])) return false;
+    for (LONG i = g_tail; i != g_head; ++i)
+        if (!g_queue[i % kQueue].held) return false;
+    for (LONG i = g_aTail; i != g_aHead; ++i)
+        if (!g_amounts[i % 64].dropped) return false;
+    g_counted[0] = g_counted[1] = 0;
+    return true;
+}
+
+// Kerosene's Off switch. The hooks look at it themselves, so it counts from the next call on; this is the rest of it, for the script. True
+// when it just changed: then it starts over, since what counted before says nothing about a save that may have been loaded meanwhile.
+bool switchedByKerosene() {
+    static bool was = false;
+    const bool off = kerooff::now();
+    if (off == was) return false;
+    was = off;
+    {
+        Locked lock;
+        g_counted[0] = g_counted[1] = 0;
+        for (Decided& d : g_decided) d = {};
+    }
+    logf(off ? "switched off in Kerosene: everything counts as in the game" : "switched on in Kerosene");
+    return true;
+}
 
 // build.bat measure: what a frame of this costs, into the log every 10 s.
 #ifdef MEASURE
@@ -765,13 +828,13 @@ void measureEnd() {
 #endif
 
 void scriptMain() {
-    g_scriptThread = GetCurrentThreadId();
     loadEvents();
-    logf("0.5.3 loaded (ViceHook %06X, game %u): %d events (%d from FairProfileEvents.txt)", getHookVersion(), getGameVersion(),
+    logf("0.5.4 loaded (ViceHook %06X, game %u): %d events (%d from FairProfileEvents.txt)", getHookVersion(), getGameVersion(),
          g_eventCount, g_eventsFromFile);
     readSettings();
     logf("%s (FairProfile.ini)", rules().c_str());
     g_base = static_cast<uint8_t*>(getGameBase());
+    kerooff::now();  // off already? Before anything is hooked
     const bool ok = g_eventCount > 0 && g_base && installGuarded();
     if (!ok) {
         logf(g_eventCount ? "couldn't find the scoring function (not build 1.0.2.1?): nothing hooked"
@@ -781,7 +844,7 @@ void scriptMain() {
     }
     logf("hooked the scoring function at game+%llX%s", (unsigned long long)(g_target - g_base),
          g_target2 ? ", and the amount path too" : " (the amount path wasn't found)");
-    showNotification(("Fair Profile 0.5.3: " + rules() + " against your profile").c_str());
+    if (!kerooff::quiet()) showNotification(("Fair Profile 0.5.4: " + rules() + " against your profile").c_str());
 
     logf("ViceMenu page: %s", menuSwitchAdd(g_module) ? "added" : "this ViceHook has no menu pages");
     menuSwitchSync();  // Kerosene may have shown its switches before the file was read again
@@ -793,6 +856,7 @@ void scriptMain() {
     for (;;) {
         MEASURE_BEGIN();
         DWORD now = GetTickCount();
+        const bool switched = switchedByKerosene();
         for (Call c; nextCall(&c);) {
             lastEvent = now;
             const EventInfo* e = eventInfo(c.event);
@@ -823,6 +887,15 @@ void scriptMain() {
             logf("%ld calls passed on without a look (queue full)", g_dropped - dropped);
             dropped = g_dropped;
         }
+        if (kerooff::isOff()) {
+            dropSet();
+            WAIT(0);  // a penalty that comes right after it's on again shouldn't have to wait
+            continue;
+        }
+        if (switched) {  // on again: whatever the scores did meanwhile isn't a loaded save
+            lastJ = scoreOf(kJason);
+            lastL = scoreOf(kLucia);
+        }
         watchPeds(now);
         // The settings file: each second while another window is in front (someone may be editing it) and right after that,
         // else every 10 s. Asking Windows about a file takes longer than all the rest here.
@@ -839,7 +912,7 @@ void scriptMain() {
             const std::string was = rules();
             if (readSettings() && rules() != was) {
                 logf("now: %s", rules().c_str());
-                showNotification(("Fair Profile: " + rules() + ".").c_str());
+                if (!kerooff::quiet()) showNotification(("Fair Profile: " + rules() + ".").c_str());
                 menuSwitchSync();
             }
         }
@@ -850,13 +923,10 @@ void scriptMain() {
         }
         lastScores = now;
         float j = scoreOf(kJason), l = scoreOf(kLucia);
+        const bool loaded = (j != lastJ || l != lastL) && saveLoaded(now, lastEvent);
         if (j != lastJ) logf("score Jason %.2f -> %.2f (%+.2f)", lastJ, j, j - lastJ);
         if (l != lastL) logf("score Lucia %.2f -> %.2f (%+.2f)", lastL, l, l - lastL);
-        if ((j != lastJ || l != lastL) && now - lastEvent > 2000 && (g_counted[0] || g_counted[1])) {
-            Locked lock;
-            g_counted[0] = g_counted[1] = 0;  // changed by itself: another save was loaded, and what counted before it is gone
-            logf("a save was loaded: starting over");
-        }
+        if (loaded) logf("a save was loaded: starting over");
         lastJ = j;
         lastL = l;
         MEASURE_END();
@@ -880,8 +950,13 @@ template <int N> void settingSet(bool value) {
     logf("%s is %s now (menu)", g_settings[N].name, on(N) ? "on" : "off");
 }
 }  // namespace
+#define MOD_ID "io.github.darthpotato.fairprofile"
+const char* const kerooff::id = MOD_ID;
 
-const MenuMod kMenuMod = {"io.github.darthpotato.fairprofile", "Fair Profile", "0.5.3"};
+#define MOD_NAME "Fair Profile"
+#define MOD_VERSION "0.5.4"
+KEROSENE_ADDON_MANIFEST(MOD_ID, MOD_NAME, MOD_VERSION, 0);  // the same as in kerosene_addon_info: the Workshop reads it from the file
+const MenuMod kMenuMod = {MOD_ID, MOD_NAME, MOD_VERSION};
 const MenuSwitch kMenuSwitches[] = {
     {"ACAB", "On: killing cops doesn't count against your Criminal Profile.", settingGet<kAcab>, settingSet<kAcab>},
     {"Snitches only", "On: only people on the phone are free to knock out. Off: everyone who survives is free.",

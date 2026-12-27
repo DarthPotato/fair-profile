@@ -15,8 +15,8 @@ fairer:
   doesn't count for the other.
 - Everything else is unchanged, and rewards always go through.
 
-**Version 0.5.3.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
-when the biker was thrown off first; other kills still count; every logged event changes the score by exactly its weight. With
+**Version 0.5.4.** Tested in game: knockouts, non-lethal shots and hits (snitches included) and biker hits are dropped, also
+when the biker was thrown off first; other kills still count; penalties and rewards that count changed the score by their weight (a story script can give an amount of its own instead). With
 ACAB on, killing a patrol cop costs nothing; with it off, the usual points. The three switches: in four mixes, with people alive, on
 the phone and dead, cops, and someone on an e-bike, every decision was right. The whole-tier rule hasn't come up in a test yet. Made for GTA VI 1.0.2.1 (Xbox Series build) on PC under larp and its
 forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
@@ -26,7 +26,7 @@ forks (VODKA, larp-more-better). Not affiliated with Rockstar Games or Take-Two.
 You need [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.10.1 or newer (or VISE). Kerosene and ViceMenu installs already
 have ViceHook. Close the game first.
 
-**Easiest:** download [`fair-profile-0.5.3.zip`](https://github.com/DarthPotato/fair-profile/releases/latest) and drop it, still zipped, onto
+**Easiest:** download [`fair-profile-0.5.4.zip`](https://github.com/DarthPotato/fair-profile/releases/latest) and drop it, still zipped, onto
 `install.bat` in the ViceHook folder you unzipped (ViceHook 0.30 or newer).
 
 **By hand, one file:** open the zip and copy `asi\FairProfile.asi` into
@@ -40,6 +40,8 @@ have ViceHook. Close the game first.
 
 Switch them in game: **ViceMenu > Plugins > Fair Profile** or **Kerosene > Addons > Fair Profile**. They're remembered. (The
 ViceMenu page needs ViceHook 0.12 or newer; the file below works with any.)
+
+Kerosene's own Off switch for the mod (Addon Settings) turns everything off: the game then counts as it always did.
 
 | Switch | In `FairProfile.ini` | At first | What it does |
 |---|---|---|---|
@@ -57,7 +59,7 @@ character, event, victim), which the scripts reach through native `0x708516B9C4A
 penalty (an event with a negative weight in the game's story `temperamenttuning.zmt`, whose 563 events and weights
 are built into the plugin; lines of a `FairProfileEvents.txt` beside it replace or add single ones) is held for one frame; then the plugin looks at the victim and either drops it
 or hands it back to the game, which scores it exactly as it would have. `FairProfile.log` (next to the plugin) lists
-every event and decision, and each score change.
+the events it sees and what it decided, and how the score changed. (Several changes within a second can be one line.)
 
 The research behind it: [gta6-mod-research](https://github.com/DarthPotato/gta6-mod-research) (Criminal Profile).
 The score itself, its tiers and the natives that read it were documented by
@@ -65,6 +67,9 @@ The score itself, its tiers and the natives that read it were documented by
 
 ## Changes
 
+- **0.5.4:** a penalty that counts at the same moment as another is no longer forgotten by the whole-tier rule. With ACAB on, a cop who was hit twice and then disappeared is still a cop.
+  A switch that couldn't be saved is saved later, and isn't undone by the next one. A settings file that another program is using is read once it's free. Kerosene's Off switch really turns the mod off.
+  Shorter help lines, so they fit in ViceMenu.
 - **0.5.3:** with Jason and Lucia together, one that didn't count could swallow the partner's loss for one that did, right before it
   (a pedestrian and then a biker, say). Now the partner loses exactly what they should. A typo in the settings file no longer
   switches something on or off. Kerosene no longer switches the mod off after a few reloads. Safer with other mods and with the game's own threads, also when mods are reloaded while you play.
