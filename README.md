@@ -1,5 +1,7 @@
 # Fair Profile
 
+![Fair Profile: knock out snitches without a criminal profile penalty](docs/title.jpg)
+
 A [ViceHook](https://github.com/0x000NULL/vicehook) plugin for GTA VI story mode that makes the Criminal Profile
 fairer:
 
